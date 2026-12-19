@@ -13,7 +13,7 @@ export type RoleId = string;
 
 export type HarnessActor = "main" | "planner" | "ceo" | "system" | RoleId;
 
-export type DecisionId = "D1" | "D2" | "D3" | "D4" | "D5";
+export type DecisionId = "D1" | "D2" | "D3" | "D4" | "D5" | "D6";
 
 export const DECISION_OUTCOMES: Record<DecisionId, readonly string[]> = {
   D1: ["做", "不做", "改方向", "只验证先不开发"],
@@ -21,6 +21,7 @@ export const DECISION_OUTCOMES: Record<DecisionId, readonly string[]> = {
   D3: ["批准", "不批准"],
   D4: ["批准", "不批准"],
   D5: ["继续", "转向", "停止"],
+  D6: ["批准", "不批准"],
 };
 
 export const DECISION_TITLES: Record<DecisionId, string> = {
@@ -29,6 +30,7 @@ export const DECISION_TITLES: Record<DecisionId, string> = {
   D3: "是否花钱投放",
   D4: "是否对外报价和收款",
   D5: "继续、转向或停止",
+  D6: "是否在推特发帖",
 };
 
 export interface Decision {
@@ -42,18 +44,20 @@ export interface Decision {
   recordedBy: "ceo-console";
 }
 
-export type ExternalActionKind = "public_deploy" | "ad_spend" | "external_quote";
+export type ExternalActionKind = "public_deploy" | "ad_spend" | "external_quote" | "social_post";
 
 export const EXTERNAL_ACTION_DECISION: Record<ExternalActionKind, DecisionId> = {
   public_deploy: "D2",
   ad_spend: "D3",
   external_quote: "D4",
+  social_post: "D6",
 };
 
 export const EXTERNAL_ACTION_TITLES: Record<ExternalActionKind, string> = {
   public_deploy: "在 Cloudflare 公开部署",
   ad_spend: "花钱投放",
   external_quote: "对外报价和收款",
+  social_post: "在推特发帖",
 };
 
 export type JobStatus = "idle" | "running" | "error";

@@ -10,7 +10,7 @@ export interface CeoReport {
 
 /** Main 只根据项目状态给 CEO 写汇报，不派工。 */
 export function reportToCeo(project: ProjectState, input: PlannerInput): CeoReport {
-  const pending = pendingCeoDecisions(project.stage, input.present, input.decisions, pendingContext(input.engineering, input.testVerdict));
+  const pending = pendingCeoDecisions(project.stage, input.present, input.decisions, pendingContext(input.engineering, input.testVerdict, Boolean(input.tweetDraft?.text)));
   const plan = planNext(input);
   if (project.stage === "stopped") {
     return { waitingForCeo: false, pending: [], summary: `项目「${project.name}」已停止。` };
@@ -127,6 +127,6 @@ export function replyToCeo(
   if (project.lastError) {
     lines.push(`上次失败：${project.lastError}`);
   }
-  lines.push("开发、上线、花钱、报价仍须你在门禁表单里明确批准；批准后才会真正执行。");
+  lines.push("开发、上线、花钱、报价、推特发帖仍须你在门禁表单里明确批准；批准后才会真正执行。");
   return lines.join("\n");
 }

@@ -13,11 +13,13 @@ const DECISIONS = {
   D3: { title: "D3 是否花钱投放", outcomes: ["批准", "不批准"], limit: "批准预算上限" },
   D4: { title: "D4 是否对外报价收款", outcomes: ["批准", "不批准"], limit: "价格或折扣边界" },
   D5: { title: "D5 继续 / 转向 / 停止", outcomes: ["继续", "转向", "停止"] },
+  D6: { title: "D6 是否在推特发帖", outcomes: ["批准", "不批准"] },
 };
 const ACTIONS = {
   public_deploy: "在 Cloudflare 公开部署",
   ad_spend: "花钱投放",
   external_quote: "对外报价和收款",
+  social_post: "在推特发帖",
 };
 const ROLE_LABEL = {
   main: "Main",
@@ -217,6 +219,7 @@ function renderDetail() {
   renderHarness(f, harness);
 
   renderDecisionForm(f, project, pending);
+  renderTweetDraft(f, current.social);
   renderActions(f, externalActions, current.executions);
   renderRegen(f, project);
   renderEngineering(f, project, current.engineering);
@@ -231,6 +234,22 @@ function renderDetail() {
   root.replaceChildren(frag);
   const chatLog = root.querySelector(".chat-log");
   if (chatLog) chatLog.scrollTop = chatLog.scrollHeight;
+}
+
+function renderTweetDraft(f, social) {
+  const box = f("tweet-draft");
+  if (!box) return;
+  const draft = social?.tweetDraft;
+  if (!draft?.text) {
+    box.replaceChildren(el("p", { class: "muted" }, "测试通过后，市场与社交媒体运营会生成一条待批准的推特草稿。未批准不会发帖。"));
+    return;
+  }
+  const source = draft.model ? `${draft.source}（${draft.model}）` : draft.source;
+  box.replaceChildren(
+    el("p", { class: "muted" }, social.approvedText ? "CEO 已批准，发帖使用批准时的正文。" : "草稿，未批准不得发布。"),
+    el("p", {}, draft.text),
+    el("p", { class: "muted" }, `生成方式：${source}`),
+  );
 }
 
 function renderDecisionForm(f, project, pending) {

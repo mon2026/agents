@@ -16,6 +16,8 @@ export interface PlannerInput {
   forceKeys?: string[] | null;
   /** D2/D3/D4 执行记录。失败时 Planner 必须看到原因和重试次数。 */
   executions?: Partial<Record<ExternalActionKind, ExternalExecution>> | null;
+  /** 待批准的推特草稿。有正文后才把 D6 交给 CEO。 */
+  tweetDraft?: { text: string } | null;
 }
 
 export type Plan =
@@ -30,16 +32,18 @@ export type Plan =
 function workerForExternal(kind: ExternalActionKind): string {
   if (kind === "ad_spend") return "growth";
   if (kind === "external_quote") return "sales";
+  if (kind === "social_post") return "marketing";
   return "ops";
 }
 
 function failedApprovedExternal(input: PlannerInput): ExternalExecution | null {
   const executions = input.executions;
   if (!executions) return null;
-  const approved: { kind: ExternalActionKind; decision: "D2" | "D3" | "D4" }[] = [
+  const approved: { kind: ExternalActionKind; decision: "D2" | "D3" | "D4" | "D6" }[] = [
     { kind: "public_deploy", decision: "D2" },
     { kind: "ad_spend", decision: "D3" },
     { kind: "external_quote", decision: "D4" },
+    { kind: "social_post", decision: "D6" },
   ];
   for (const item of approved) {
     if (!isApproved(input.decisions, item.decision)) continue;
@@ -55,6 +59,9 @@ function ceoHelpForExternal(reason: string): string {
   }
   if (/CLOUDFLARE|Cloudflare|Worker/.test(reason)) {
     return "请检查 Cloudflare 账号、Worker 名称和部署权限，然后告诉 Main 是否重试。";
+  }
+  if (/X_ACCESS_TOKEN|推特|X API/.test(reason)) {
+    return "请在 Cloudflare dashboard 为 virtual-software-company 配置 secret X_ACCESS_TOKEN。令牌在 https://developer.x.com 申请，需要 tweet.write。配好后告诉 Main 是否重试。";
   }
   return "请根据失败原因补齐权限或配置，然后告诉 Main 是否重试。";
 }
@@ -120,7 +127,12 @@ export function planNext(input: PlannerInput): Plan {
     return { kind: "handoff", workerId: handoff.role, key: handoff.key, title: handoff.title };
   }
 
-  const pending = pendingCeoDecisions(input.stage, input.present, input.decisions, pendingContext(input.engineering, input.testVerdict));
+  const pending = pendingCeoDecisions(
+    input.stage,
+    input.present,
+    input.decisions,
+    pendingContext(input.engineering, input.testVerdict, Boolean(input.tweetDraft?.text)),
+  );
   const eng = input.engineering;
   const retries = eng.retries ?? 0;
 
@@ -166,16 +178,8 @@ export function planNext(input: PlannerInput): Plan {
   if (eng.status === "testing") {
     return { kind: "wait-worker", workerId: "qa", activity: "已合并，等测试岗按验收标准实测并登记结论" };
   }
-  if (eng.status === "test-passed" && !eng.deployUrl) {
+  if (eng.status === "test-passed" && !eng.deployUrl && !eng.publicUrl) {
     return { kind: "wait-worker", workerId: "ops", activity: "测试已通过，等运维部署内部预览并登记地址" };
-  }
-
-  if (pending.length) {
-    return {
-      kind: "wait-ceo",
-      pending,
-      report: `需要 CEO 决定：${pending.join("、")}。Main 已停下，等批准后再继续。`,
-    };
   }
 
   const failedExternal = failedApprovedExternal(input);
@@ -195,6 +199,18 @@ export function planNext(input: PlannerInput): Plan {
       pending: pending.length ? pending : ["D5"],
       report: `${action}失败，需要 CEO 处理。原因：${reason}。已重试 ${retries}/${MAX_EXTERNAL_RETRIES}。${ceoHelpForExternal(reason)}`,
     };
+  }
+
+  if (pending.length) {
+    return {
+      kind: "wait-ceo",
+      pending,
+      report: `需要 CEO 决定：${pending.join("、")}。Main 已停下，等批准后再继续。`,
+    };
+  }
+
+  if (input.testVerdict === "通过" && input.present.has("social-drafts") && !input.tweetDraft?.text) {
+    return { kind: "track", workerId: "marketing", activity: "测试已通过，市场与社交媒体运营正在生成推特发帖草稿" };
   }
 
   if (isApproved(input.decisions, "D2") && input.testVerdict === "通过" && !input.engineering.publicUrl) {
@@ -236,7 +252,12 @@ export function describeHarness(
   input: PlannerInput,
 ): HarnessView {
   const plan = planNext(input);
-  const pending = pendingCeoDecisions(input.stage, input.present, input.decisions, pendingContext(input.engineering, input.testVerdict));
+  const pending = pendingCeoDecisions(
+    input.stage,
+    input.present,
+    input.decisions,
+    pendingContext(input.engineering, input.testVerdict, Boolean(input.tweetDraft?.text)),
+  );
   const workingId = project.job === "running" ? project.currentWorker : null;
 
   const mainStatus = pending.length ? "waiting" : project.job === "running" ? "working" : "idle";
@@ -327,7 +348,7 @@ const STAGE_GOAL: Record<Stage, string> = {
   intake: "把 CEO 想法收成想法卡，明确给谁用、解决什么、怎样才算值得继续。",
   feasibility: "用调研、监控和可行性备忘录判断值不值得开发；材料齐后停下来等 CEO 作 D1。",
   build: "在 CEO 批准开发后，准备需求、研发、测试、运维、投放、销售和市场草稿，再进入研发流水线。",
-  "ceo-external": "开发准备已齐，等待 CEO 分别决定是否公开上线、花钱投放、对外报价收款。",
+  "ceo-external": "开发准备已齐，等待 CEO 分别决定是否公开上线、花钱投放、对外报价收款、推特发帖。",
   operate: "已有对外批准。对应 worker 在批准范围内执行，未批准的动作仍然拦住。",
   stopped: "项目已停止，不再派工。",
 };

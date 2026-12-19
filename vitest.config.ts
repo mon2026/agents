@@ -21,6 +21,7 @@ export default defineConfig({
           QUOTE_FROM_EMAIL: "sales@example.com",
           QUOTE_RECIPIENT: "buyer@example.com",
           STRIPE_SECRET_KEY: "test-stripe",
+          X_ACCESS_TOKEN: "test-x-token",
         },
         outboundService: mockServices,
       },

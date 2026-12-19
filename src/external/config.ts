@@ -15,6 +15,8 @@ export interface ExternalEnv {
   STRIPE_SECRET_KEY?: string;
   PAYMENT_API_URL?: string;
   PAYMENT_API_TOKEN?: string;
+  /** X API v2 用户访问令牌，需 tweet.write。D6 批准后发帖使用。 */
+  X_ACCESS_TOKEN?: string;
 }
 
 export const COMPANY_WORKER_NAME = "virtual-software-company";
@@ -54,10 +56,19 @@ export function quoteMissing(env: ExternalEnv): string[] {
   return missing;
 }
 
+export function twitterMissing(env: ExternalEnv): string[] {
+  const missing: string[] = [];
+  if (!env.X_ACCESS_TOKEN) {
+    missing.push("X_ACCESS_TOKEN（X API v2 用户访问令牌，需 tweet.write；在 https://developer.x.com 申请后写入 Cloudflare Worker secret）");
+  }
+  return missing;
+}
+
 export function channelStatus(env: ExternalEnv) {
   return {
     cloudflareDeployConfigured: deployMissing(env).length === 0,
     adsConfigured: adsMissing(env).length === 0,
     quoteConfigured: quoteMissing(env).length === 0,
+    twitterConfigured: twitterMissing(env).length === 0,
   };
 }

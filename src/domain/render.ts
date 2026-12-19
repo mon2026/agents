@@ -174,7 +174,7 @@ export function renderDecisions(p: ProjectState, history: Decision[]): string {
 
 每条决定单独记录。没有 CEO 原文或明确结论，视为未批准。
 
-${(["D1", "D2", "D3", "D4", "D5"] as const).map(section).join("\n\n")}
+${(["D1", "D2", "D3", "D4", "D5", "D6"] as const).map(section).join("\n\n")}
 
 ## 历史
 

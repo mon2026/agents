@@ -13,7 +13,7 @@ CEO ⇄ Main（只沟通、汇报、在门禁处停下）
 阶段门禁不变：
 
 ```text
-intake → feasibility →（CEO 决定 D1）→ build → ceo-external →（CEO 决定 D2/D3/D4）→ operate
+intake → feasibility →（CEO 决定 D1）→ build → ceo-external →（CEO 决定 D2/D3/D4/D6）→ operate
                           └ 不做 / D5 停止 → stopped
 ```
 
@@ -29,7 +29,7 @@ intake → feasibility →（CEO 决定 D1）→ build → ceo-external →（CE
 | feasibility | 市场与竞品调研；竞品监控名单与节奏、监控基线；可行性备忘录 | 竞品调研、竞品长期监控、产品经理 |
 | 门禁 D1 | CEO 在控制台决定：做 / 不做 / 改方向 / 只验证先不开发 | CEO（Main 停下等待） |
 | build（D1=做 之后） | 需求与验收；研发计划与交付说明；测试计划与报告；发布检查单、环境与回滚；投放计划、素材草稿、预算申请；销售手册、演示脚本、报价草稿、线索表；首份竞品周报；市场与社交媒体计划、内容草稿 | 产品经理、研发、测试、运维、推广投放、销售、竞品长期监控、市场与社交媒体运营 |
-| 门禁 D2/D3/D4 | CEO 分别决定：是否公开上线、是否花钱投放、是否对外报价收款 | CEO（Main 停下等待） |
+| 门禁 D2/D3/D4/D6 | CEO 分别决定：是否公开上线、是否花钱投放、是否对外报价收款、是否在推特发帖 | CEO（Main 停下等待） |
 
 - **Main** 只和 CEO 沟通：用自己的系统提示词理解 CEO 的话，结合项目状态和待批准事项作答。不派工、不写交接物。门禁决定仍由代码校验并记录，回复文案由模型生成。
 - **Planner** 根据需求、目标、当前进展、交接物状态和门禁状态，用模型决定下一步找哪个 worker，并写出推理。提示词列出合法 `kind` 枚举和示例 JSON。模型若把阶段名或角色名误写成 `kind`，代码会归一到当前合法选项；仍对不上就重试一次，只有重试仍失败才回退到规则。
@@ -81,8 +81,9 @@ build 阶段草稿齐（含需求与验收、研发计划）
 - **公开上线**：需要 D2「批准」，且测试结论为「通过」。
 - **花钱投放**：需要 D3「批准」，且批准时必须写预算上限。
 - **对外报价收款**：需要 D4「批准」，且批准时必须写价格或折扣边界。
+- **推特发帖**：需要 D6「批准」，且测试结论为「通过」。批准前只生成草稿，不调用 X API。D5 仍只用于研发多次失败后的继续、转向或停止。
 - 每个决定都必须写 CEO 原文；没有原文视为未批准。同一编号以最后一次决定为准，历史全部保留。
-- **批准后真正执行。** D2 批准后公开部署本项目 Worker；D3 批准后在预算内投放；D4 批准后在价格边界内对外报价。未批准一律拒绝。缺 Cloudflare、广告、发信或收款账号时明确失败，并把结果写回项目记录和控制台，不会假装已执行。
+- **批准后真正执行。** D2 批准后公开部署本项目 Worker；D3 批准后在预算内投放；D4 批准后在价格边界内对外报价；D6 批准后调用 X API v2 `POST /2/tweets` 发帖。未批准一律拒绝。缺 Cloudflare、广告、发信、收款账号或 `X_ACCESS_TOKEN` 时明确失败，并把结果写回项目记录和控制台，不会假装已执行。
 - 所有 `/api` 接口都要 CEO 令牌（`CEO_TOKEN`）；Agents SDK 默认的 `/agents/*` WebSocket 路由不对外暴露，客户端不能直接改 Agent 状态。
 
 ## 本地运行
@@ -136,6 +137,7 @@ npm run check       # 类型检查 + 测试 + wrangler deploy --dry-run（只打
 | `RESEND_API_KEY`、`QUOTE_FROM_EMAIL` 或 `EMAIL_API_URL`、`EMAIL_API_TOKEN` | 密钥 / 变量，可选 | D4 批准后的发信通道 |
 | `STRIPE_SECRET_KEY` 或 `PAYMENT_API_URL`、`PAYMENT_API_TOKEN` | 密钥 / 变量，可选 | D4 批准后的收款通道 |
 | `QUOTE_RECIPIENT` | 变量，可选 | 默认报价对象邮箱。没有真实客户时系统不会编造 |
+| `X_ACCESS_TOKEN` | 密钥，可选 | D6 批准后发推。在 [developer.x.com](https://developer.x.com) 创建应用，签发带 `tweet.write` 的用户访问令牌，再写入 Cloudflare dashboard 里 Worker `virtual-software-company` 的 secret。缺这项时发帖失败并写明要配这个名字 |
 | `CURSOR_MODEL`、`DEEPSEEK_MODEL` | 变量，可选 | 覆盖默认模型 |
 | `NOTION_PARENT_PAGE_ID` | 变量 | Notion「虚拟软件公司」总页 ID，默认已填 `43b5ada3efdd817d8954f6332238820e` |
 
@@ -154,7 +156,7 @@ npm run check       # 类型检查 + 测试 + wrangler deploy --dry-run（只打
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| GET | `/api/health` | 运行模式，以及 Notion、DeepSeek、Cursor、GitHub、公开部署、投放、报价收款是否已配置（只给是否，不给值） |
+| GET | `/api/health` | 运行模式，以及 Notion、DeepSeek、Cursor、GitHub、公开部署、投放、报价收款、推特发帖是否已配置（只给是否，不给值） |
 | GET | `/api/projects` | 项目列表 |
 | POST | `/api/projects` | 提交想法 `{name, idea, slug?}` |
 | GET | `/api/projects/:slug` | 项目状态、交接物、决定、审计、门禁状态，Main / Planner / 各 worker 分工，以及 Main 对话、Planner 决策过程和 worker 调用记录 |

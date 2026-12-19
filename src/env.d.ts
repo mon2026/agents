@@ -30,4 +30,6 @@ interface Env {
   STRIPE_SECRET_KEY?: string;
   PAYMENT_API_URL?: string;
   PAYMENT_API_TOKEN?: string;
+  /** 可选：X API v2 用户访问令牌。D6 批准后发推需要，权限含 tweet.write。 */
+  X_ACCESS_TOKEN?: string;
 }
