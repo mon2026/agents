@@ -71,6 +71,8 @@ button.secondary { background: #fff; color: var(--accent); }
 
 .decision-form { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0 12px; align-items: end; }
 .decision-form .wide { grid-column: 1 / -1; }
+.decision-cards { display: grid; gap: 10px; }
+.decision-card { display: flex; align-items: center; justify-content: space-between; gap: 12px; border: 1px solid var(--line); border-radius: 8px; padding: 12px; }
 
 .actions { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
 .action { border: 1px solid var(--line); border-radius: 8px; padding: 10px; }

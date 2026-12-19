@@ -1,5 +1,5 @@
 import { HANDOFFS, HANDOFF_BY_KEY, type HandoffDef } from "../domain/catalog";
-import { isApproved, pendingCeoDecisions } from "../domain/gates";
+import { MAX_ENGINEERING_RETRIES, isApproved, pendingCeoDecisions, pendingContext } from "../domain/gates";
 import type { Decision, EngineeringState, ProjectState, Stage } from "../domain/types";
 import { WORKERS, workerById } from "./registry";
 
@@ -85,8 +85,9 @@ export function planNext(input: PlannerInput): Plan {
     return { kind: "handoff", workerId: handoff.role, key: handoff.key, title: handoff.title };
   }
 
-  const pending = pendingCeoDecisions(input.stage, input.present, input.decisions);
+  const pending = pendingCeoDecisions(input.stage, input.present, input.decisions, pendingContext(input.engineering, input.testVerdict));
   const eng = input.engineering;
+  const retries = eng.retries ?? 0;
 
   if (
     isApproved(input.decisions, "D1") &&
@@ -95,6 +96,30 @@ export function planNext(input: PlannerInput): Plan {
     eng.status === "not-started"
   ) {
     return { kind: "engineering-start", report: "需求和研发计划已齐，派研发建仓写代码。" };
+  }
+
+  if (
+    isApproved(input.decisions, "D1") &&
+    eng.status === "failed" &&
+    retries < MAX_ENGINEERING_RETRIES &&
+    !eng.prUrl
+  ) {
+    return {
+      kind: "engineering-start",
+      report: `研发失败，回炉重试（已重试 ${retries}/${MAX_ENGINEERING_RETRIES}）。原因：${eng.reason || "Cursor 运行未正常结束"}`,
+    };
+  }
+
+  if (eng.status === "failed" && eng.prUrl && retries < MAX_ENGINEERING_RETRIES) {
+    return { kind: "track", workerId: "engineering", activity: `研发运行未正常结束，但已有 PR ${eng.prUrl}，继续检查 CI 并合并` };
+  }
+
+  if (eng.status === "failed" && retries >= MAX_ENGINEERING_RETRIES) {
+    return {
+      kind: "wait-ceo",
+      pending: pending.length ? pending : ["D5"],
+      report: `研发多次失败，需要 CEO 决定是否继续。原因：${eng.reason || "研发失败"}`,
+    };
   }
 
   if (eng.status === "creating-repo" || eng.status === "coding") {
@@ -157,7 +182,7 @@ export function describeHarness(
   input: PlannerInput,
 ): HarnessView {
   const plan = planNext(input);
-  const pending = pendingCeoDecisions(input.stage, input.present, input.decisions);
+  const pending = pendingCeoDecisions(input.stage, input.present, input.decisions, pendingContext(input.engineering, input.testVerdict));
   const workingId = project.job === "running" ? project.currentWorker : null;
 
   const mainStatus = pending.length ? "waiting" : project.job === "running" ? "working" : "idle";
@@ -313,9 +338,15 @@ function whyOf(plan: Plan, input: PlannerInput): string {
     return `按交接物目录顺序，下一份该做的是「${plan.title}」。前置（${deps}）已齐，所以派 ${title}。角色来自注册表，不写死名单。`;
   }
   if (plan.kind === "engineering-start") {
+    if (input.engineering.status === "failed") {
+      return `研发失败：${input.engineering.reason || "Cursor 运行未正常结束"}。已重试 ${input.engineering.retries ?? 0}/${MAX_ENGINEERING_RETRIES} 次，未到上限，所以回炉重试。`;
+    }
     return "CEO 已批准开发（D1=做），「第一期需求与验收」和「研发计划与交付说明」已齐，研发流水线尚未开始，所以派研发建仓写代码。";
   }
   if (plan.kind === "wait-ceo") {
+    if (input.engineering.status === "failed" && (input.engineering.retries ?? 0) >= MAX_ENGINEERING_RETRIES) {
+      return `研发多次失败，需要 CEO 决定是否继续。原因：${input.engineering.reason || "研发失败"}。`;
+    }
     return `本阶段该做的交接物已齐。门禁要求 CEO 决定 ${plan.pending.join("、")}，Main 必须停下，Planner 不能自行开工。`;
   }
   if (plan.kind === "track") {
@@ -350,7 +381,9 @@ export function explainPlan(
     `阶段 ${input.stage}`,
     present.length ? `已完成：${present.join("、")}` : "还没有交接物",
     missing.length ? `未完成：${missing.join("、")}` : "本阶段交接物已齐",
-    `研发：${input.engineering.status}`,
+    `研发：${input.engineering.status}${input.engineering.runStatus ? ` / Cursor ${input.engineering.runStatus}` : ""}${input.engineering.reason ? `（${input.engineering.reason}）` : ""}`,
+    `研发重试：${input.engineering.retries ?? 0}/${MAX_ENGINEERING_RETRIES}`,
+    input.engineering.prUrl ? `PR：${input.engineering.prUrl}` : "PR：尚无",
     `测试结论：${input.testVerdict}`,
     `CEO 决定：${latest}`,
   ];

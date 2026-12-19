@@ -181,11 +181,25 @@ export function stageAfterHandoffs(stage: Stage, present: ReadonlySet<string>): 
   return stage;
 }
 
-/** 当前阶段在等 CEO 的哪些决定，给控制台展示。 */
+export const MAX_ENGINEERING_RETRIES = 3;
+
+export interface PendingContext {
+  engineeringStatus?: string;
+  engineeringRetries?: number;
+  testVerdict?: string;
+}
+
+/** 研发多次失败后，需要 CEO 决定是否继续。 */
+export function engineeringRetriesExhausted(ctx?: PendingContext): boolean {
+  return ctx?.engineeringStatus === "failed" && (ctx.engineeringRetries ?? 0) >= MAX_ENGINEERING_RETRIES;
+}
+
+/** 当前阶段在等 CEO 的哪些决定，给控制台展示。研发未完成或测试未通过时，不把 D2/D3/D4 当成可批准项。 */
 export function pendingCeoDecisions(
   stage: Stage,
   present: ReadonlySet<string>,
   history: Decision[],
+  ctx?: PendingContext,
 ): DecisionId[] {
   const latest = latestDecisions(history);
   if (stage === "feasibility" && present.has("feasibility")) {
@@ -195,8 +209,21 @@ export function pendingCeoDecisions(
     if (!d1 || d1.outcome === "改方向" || lastPivot > lastD1) return ["D1"];
     return [];
   }
+  if (stage === "ceo-external" || stage === "operate") {
+    if (engineeringRetriesExhausted(ctx) && !latest.D5) return ["D5"];
+  }
   if (stage === "ceo-external") {
+    const engineeringDone = ctx?.engineeringStatus === "test-passed" && ctx?.testVerdict === "通过";
+    if (!engineeringDone) return [];
     return (["D2", "D3", "D4"] as const).filter((id) => !latest[id]);
   }
   return [];
+}
+
+export function pendingContext(engineering: { status: string; retries?: number }, testVerdict: string): PendingContext {
+  return {
+    engineeringStatus: engineering.status,
+    engineeringRetries: engineering.retries ?? 0,
+    testVerdict,
+  };
 }

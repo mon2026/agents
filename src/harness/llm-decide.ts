@@ -1,4 +1,4 @@
-import { pendingCeoDecisions } from "../domain/gates";
+import { pendingCeoDecisions, pendingContext } from "../domain/gates";
 import { DECISION_TITLES, type DecisionId, type ProjectState } from "../domain/types";
 import { completeChat, type LlmEnv } from "../llm";
 import { replyToCeo } from "./main";
@@ -102,8 +102,9 @@ function ruleDecision(input: PlannerInput, ctx: { name: string; idea: string; jo
 }
 
 function plannerContext(input: PlannerInput, ctx: { name: string; idea: string; job?: string; jobLabel?: string | null }): string {
-  const pending = pendingCeoDecisions(input.stage, input.present, input.decisions);
+  const pending = pendingCeoDecisions(input.stage, input.present, input.decisions, pendingContext(input.engineering, input.testVerdict));
   const legal = legalPlans(input).map((plan, i) => `${i + 1}. ${planLabel(plan)}`);
+  const eng = input.engineering;
   return [
     `项目：${ctx.name}`,
     `CEO 想法：${ctx.idea}`,
@@ -111,7 +112,11 @@ function plannerContext(input: PlannerInput, ctx: { name: string; idea: string; 
     `已完成交接物：${[...input.present].join("、") || "无"}`,
     `CEO 决定：${input.decisions.map((d) => `${d.id} ${d.outcome}：${d.note}`).join("；") || "无"}`,
     `待批准：${pending.join("、") || "无"}`,
-    `研发状态：${input.engineering.status}`,
+    `研发状态：${eng.status}`,
+    `Cursor 运行状态：${eng.runStatus || "无"}`,
+    `研发失败原因：${eng.status === "failed" ? eng.reason || "未记录" : "无"}`,
+    `研发重试次数：${eng.retries ?? 0}`,
+    `PR：${eng.prUrl || "无"}`,
     `测试结论：${input.testVerdict}`,
     `当前任务：${ctx.job === "running" ? ctx.jobLabel || "进行中" : "空闲"}`,
     `合法选项（只能选其中一个）：\n${legal.join("\n")}`,
@@ -198,10 +203,10 @@ export async function decidePlanner(
 }
 
 function pendingNotice(project: ProjectState, input: PlannerInput): string {
-  const pending = pendingCeoDecisions(project.stage, input.present, input.decisions);
+  const pending = pendingCeoDecisions(project.stage, input.present, input.decisions, pendingContext(input.engineering, input.testVerdict));
   if (!pending.length) return "";
   const titles = pending.map((id) => `${id} ${DECISION_TITLES[id as DecisionId] ?? ""}`.trim());
-  return `待你批准：${titles.join("、")}。请在「等待 CEO 拍板」作决定，对话不能代替门禁，也不能跳过 slug 确认。`;
+  return `待你批准：${titles.join("、")}。请在「等待 CEO 拍板」点批准，对话不能代替门禁。`;
 }
 
 /** Main 用自己的提示词回答 CEO。模型失败时回退到原规则汇报。门禁提醒由代码补上，不交给模型决定。 */
@@ -215,7 +220,8 @@ export async function composeMainReply(
   fetcher: typeof fetch = fetch,
 ): Promise<{ text: string; source: DecisionSource; model: string | null }> {
   const fallback = replyToCeo(project, input, ceoText);
-  const pending = pendingCeoDecisions(project.stage, input.present, input.decisions);
+  const pending = pendingCeoDecisions(project.stage, input.present, input.decisions, pendingContext(input.engineering, input.testVerdict));
+  const eng = input.engineering;
   const recent = history
     .slice(-8)
     .map((m) => `${m.from}: ${m.text}`)
@@ -232,6 +238,12 @@ export async function composeMainReply(
           `CEO 想法：${project.idea}`,
           `当前任务：${project.job}${project.jobLabel ? ` / ${project.jobLabel}` : ""}`,
           project.lastError ? `上次失败：${project.lastError}` : "",
+          `研发状态：${eng.status}`,
+          `Cursor 运行状态：${eng.runStatus || "无"}（运行中 / 成功 / 失败 / 取消以这里为准）`,
+          `研发失败原因：${eng.status === "failed" || eng.runStatus === "CANCELLED" || eng.runStatus === "ERROR" ? eng.reason || project.lastError || "未记录" : "无"}`,
+          `研发重试：已重试 ${eng.retries ?? 0} 次`,
+          `PR：${eng.prUrl || "无"}`,
+          eng.status === "failed" && (eng.retries ?? 0) >= 3 ? "研发多次失败，需要 CEO 决定是否继续。" : "",
           `待批准（由代码判定，不可更改）：${pending.join("、") || "无"}`,
           `CEO 决定：${input.decisions.map((d) => `${d.id} ${d.outcome}：${d.note}`).join("；") || "无"}`,
           `Planner 最新判断：下一步 ${reasoning.nextAction}。原因：${reasoning.why}`,

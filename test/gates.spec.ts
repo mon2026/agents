@@ -138,10 +138,26 @@ describe("阶段推进", () => {
     expect(pendingCeoDecisions("feasibility", feasibilityDone, [d("D1", "改方向")])).toEqual(["D1"]);
     expect(pendingCeoDecisions("feasibility", feasibilityDone, [d("D1", "只验证先不开发")])).toEqual([]);
     expect(pendingCeoDecisions("feasibility", feasibilityDone, [d("D1", "做"), d("D5", "转向")])).toEqual(["D1"]);
-    expect(pendingCeoDecisions("ceo-external", feasibilityDone, [d("D1", "做"), d("D3", "不批准")])).toEqual([
-      "D2",
-      "D4",
-    ]);
+    expect(pendingCeoDecisions("ceo-external", feasibilityDone, [d("D1", "做"), d("D3", "不批准")])).toEqual([]);
+    expect(
+      pendingCeoDecisions("ceo-external", feasibilityDone, [d("D1", "做"), d("D3", "不批准")], {
+        engineeringStatus: "coding",
+        testVerdict: "未测试",
+      }),
+    ).toEqual([]);
+    expect(
+      pendingCeoDecisions("ceo-external", feasibilityDone, [d("D1", "做"), d("D3", "不批准")], {
+        engineeringStatus: "test-passed",
+        testVerdict: "通过",
+      }),
+    ).toEqual(["D2", "D4"]);
+    expect(
+      pendingCeoDecisions("ceo-external", feasibilityDone, [d("D1", "做")], {
+        engineeringStatus: "failed",
+        engineeringRetries: 3,
+        testVerdict: "未测试",
+      }),
+    ).toEqual(["D5"]);
   });
 });
 

@@ -75,7 +75,11 @@ export function renderStatus(
   const latest = latestDecisions(history);
   const has = (k: string) => present.has(k);
   const buildKeys = HANDOFFS.filter((h) => h.stage === "build" && !["requirements-acceptance", "engineering-delivery", "test-report", "weekly-report"].includes(h.key));
-  const pending = pendingCeoDecisions(p.stage, present, history);
+  const pending = pendingCeoDecisions(p.stage, present, history, {
+    engineeringStatus: e.status,
+    engineeringRetries: e.retries ?? 0,
+    testVerdict: p.testVerdict,
+  });
   const box = (b: boolean, text: string) => `- [${b ? "x" : " "}] ${text}`;
   const blocker =
     p.stage === "stopped"

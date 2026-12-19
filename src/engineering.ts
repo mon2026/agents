@@ -64,6 +64,13 @@ export function validRepoName(name: string): boolean {
   return REPO_NAME_RE.test(name);
 }
 
+/** slug 仓库名被占用时的候选：先 slug，再 slug-app，再 slug-2、slug-3…… */
+export function repoNameCandidates(base: string): string[] {
+  const names = [base, `${base}-app`];
+  for (let i = 2; i <= 20; i++) names.push(`${base}-${i}`);
+  return names.filter((name) => validRepoName(name));
+}
+
 export class GitHubClient {
   constructor(
     private token: string,

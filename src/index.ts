@@ -137,12 +137,15 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
   if (action === "decisions") {
     const id = str(body.id) as DecisionId;
     if (!(id in DECISION_OUTCOMES)) return error(400, "未知的决定编号");
-    // CEO 必须手动输入本项目 slug 作为确认，防止误点或跨项目拍板。
-    if (str(body.confirm) !== slug) return error(400, "请输入本项目 slug 以确认这是 CEO 的明确决定");
-    const note = str(body.note);
+    const oneClick = body.oneClick === true;
+    const approveOutcome = id === "D1" ? "做" : id === "D5" ? "继续" : "批准";
+    // 一键批准只记录 CEO 在控制台点了批准；拒绝和其他结论仍要原文和 slug 确认。
+    if (!oneClick && str(body.confirm) !== slug) return error(400, "请输入本项目 slug 以确认这是 CEO 的明确决定");
+    const outcome = oneClick ? approveOutcome : str(body.outcome);
+    const note = oneClick ? "控制台一键批准" : str(body.note);
     if (note.length > MAX_NOTE) return error(400, `CEO 原文最多 ${MAX_NOTE} 字`);
     return fromResult(
-      await stub.decide({ id, outcome: str(body.outcome), note, limit: str(body.limit) || undefined }),
+      await stub.decide({ id, outcome, note, limit: str(body.limit) || undefined }),
     );
   }
 
