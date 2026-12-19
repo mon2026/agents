@@ -336,6 +336,8 @@ describe("LLM 决策回退与门禁", () => {
         AI: fakeAi((_model, payload) => {
           expect(payload.messages[0]?.content).toBe(MAIN_AGENT.prompt);
           expect(payload.messages[1]?.content).toContain("待批准（由代码判定，不可更改）：D1");
+          expect(payload.messages[1]?.content).toContain("研发状态：");
+          expect(payload.messages[1]?.content).toContain("Cursor 运行状态：");
           expect(JSON.stringify(payload.messages)).not.toContain("ds-secret");
           return { response: "项目还在可行性阶段，我先把现状说清楚。" };
         }),
@@ -362,6 +364,44 @@ describe("LLM 决策回退与门禁", () => {
     expect(reply.text).not.toContain("收到：「现在怎么样了」");
     expect(reply.text).toContain("D1");
     expect(reply.text).toContain("对话不能代替门禁");
+  });
+
+  it("Planner 上下文包含研发失败原因和重试次数", async () => {
+    let seen = "";
+    await decidePlanner(
+      {
+        LLM_MODE: "workers-ai",
+        AI: fakeAi((_model, payload) => {
+          seen = payload.messages[1]?.content ?? "";
+          return {
+            response: JSON.stringify({
+              kind: "engineering-start",
+              requirements: "继续做插针监控",
+              goals: "把研发重新跑起来",
+              progress: "Cursor 运行被取消",
+              nextAction: "回炉研发",
+              why: "上次运行取消且还没到重试上限。",
+            }),
+          };
+        }),
+      },
+      input({
+        stage: "ceo-external",
+        present: new Set(["requirements-acceptance", "engineering-delivery"]),
+        decisions: [{ id: "D1", outcome: "做", note: "做", decidedAt: "", recordedBy: "ceo-console" }],
+        engineering: {
+          ...EMPTY_ENGINEERING,
+          status: "failed",
+          runStatus: "CANCELLED",
+          reason: "Cursor 运行结束：CANCELLED",
+          retries: 1,
+        },
+      }),
+      { name: "示例", idea: "想法" },
+    );
+    expect(seen).toContain("研发失败原因：Cursor 运行结束：CANCELLED");
+    expect(seen).toContain("研发重试次数：1");
+    expect(seen).toContain("Cursor 运行状态：CANCELLED");
   });
 
   it("worker 决策失败时回退到职责说明，提示词不含密钥", async () => {

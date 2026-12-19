@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { CursorClient, GitHubClient, ServiceError, buildEngineeringPrompt, ciVerdict, parseProductRepo, parsePullUrl } from "../src/engineering";
+import { CursorClient, GitHubClient, ServiceError, buildEngineeringPrompt, ciVerdict, parseProductRepo, parsePullUrl, repoNameCandidates } from "../src/engineering";
 import { GateError, assertCanStartEngineering } from "../src/domain/gates";
 import type { Decision, Handoff } from "../src/domain/types";
 
@@ -15,6 +15,12 @@ function recorder(handler: (url: string, init: RequestInit) => Response) {
 }
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+
+describe("重名仓库候选", () => {
+  it("slug 被占用时依次尝试 -app 和数字后缀", () => {
+    expect(repoNameCandidates("alert").slice(0, 4)).toEqual(["alert", "alert-app", "alert-2", "alert-3"]);
+  });
+});
 
 describe("产品仓库地址", () => {
   it("只接受公司账号下的独立仓库", () => {

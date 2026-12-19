@@ -6,6 +6,7 @@ import {
   assertCanStartEngineering,
   checkExternalAction,
   pendingCeoDecisions,
+  pendingContext,
   stageAfterDecision,
   stageAfterHandoffs,
   validateDecision,
@@ -47,6 +48,7 @@ import {
   buildFixPrompt,
   parsePullUrl,
   parseProductRepo,
+  repoNameCandidates,
   validRepoName,
   type CursorRun,
   type RepoRef,
@@ -91,6 +93,9 @@ const MAX_DEPLOY_POLLS = 40;
 const MAX_POLLS = 180;
 /** CI 失败或测试不通过时自动退回研发的最多次数。 */
 const MAX_FIX_ROUNDS = 3;
+/** Cursor 运行非正常结束后自动回炉的最多次数。 */
+const MAX_ENGINEERING_RETRIES = 3;
+const CURSOR_FAILED = new Set(["CANCELLED", "ERROR", "FAILED", "EXPIRED"]);
 const MAX_CHAT = 2000;
 const MAX_MESSAGES = 200;
 const MAX_TRACE = 200;
@@ -420,7 +425,7 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
         handoffs,
         decisions,
         audit: this.auditLog(),
-        pending: pendingCeoDecisions(project.stage, present, decisions),
+        pending: pendingCeoDecisions(project.stage, present, decisions, pendingContext(engineering, project.testVerdict)),
         externalActions: Object.fromEntries(
           kinds.map((k) => [k, checkExternalAction(project, decisions, k)]),
         ) as Record<ExternalActionKind, ExternalActionCheck>,
@@ -489,7 +494,13 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
 
   /** Main 把活交给 planner；planner 再按注册表派给 worker。 */
   private async kickPlanner(forceKeys?: string[]) {
-    this.patch({ job: "running", jobLabel: "Planner 正在决定下一步", lastError: null, currentWorker: null });
+    const engineeringFailed = this.engineering().status === "failed";
+    this.patch({
+      job: "running",
+      jobLabel: "Planner 正在决定下一步",
+      lastError: engineeringFailed ? this.state.lastError : null,
+      currentWorker: null,
+    });
     this.log("main", "交给 Planner", forceKeys?.length ? `重做：${forceKeys.join("、")}` : "按当前进展派工");
     await this.queue("runHarness", { forceKeys: forceKeys ?? null });
   }
@@ -500,7 +511,12 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
       for (let i = 0; i < 40; i++) {
         if (remaining && remaining.length === 0) {
           this.patch({ job: "idle", jobLabel: null, currentWorker: null });
-          const pending = pendingCeoDecisions(this.state.stage, this.present(), this.decisions());
+          const pending = pendingCeoDecisions(
+            this.state.stage,
+            this.present(),
+            this.decisions(),
+            pendingContext(this.engineering(), this.state.testVerdict),
+          );
           if (pending.length) this.log("main", "停下来等 CEO 批准", pending.join("、"));
           else this.log("main", "向 CEO 汇报进展", "指定交接物已重做");
           this.addMessage("main", await this.mainReply(undefined, { ...EMPTY, ...this.state, job: "idle", jobLabel: null }));
@@ -538,7 +554,12 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
         if (plan.kind === "engineering-start") {
           this.patch({ job: "idle", jobLabel: null, currentWorker: null });
           await this.startEngineering({}, true);
-          const pending = pendingCeoDecisions(this.state.stage, this.present(), this.decisions());
+          const pending = pendingCeoDecisions(
+            this.state.stage,
+            this.present(),
+            this.decisions(),
+            pendingContext(this.engineering(), this.state.testVerdict),
+          );
           if (pending.length) this.log("main", "停下来等 CEO 批准", pending.join("、"));
           this.addMessage("main", await this.mainReply(undefined, { ...EMPTY, ...this.state, job: "idle", jobLabel: null }));
           return;
@@ -672,7 +693,12 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
       else if (input.id === "D1" && (input.outcome === "改方向" || input.outcome === "只验证先不开发")) {
         this.log("main", "停下来等后续安排", input.outcome);
       } else {
-        const pending = pendingCeoDecisions(this.state.stage, this.present(), this.decisions());
+        const pending = pendingCeoDecisions(
+          this.state.stage,
+          this.present(),
+          this.decisions(),
+          pendingContext(this.engineering(), this.state.testVerdict),
+        );
         if (pending.length) this.log("main", "停下来等 CEO 批准", pending.join("、"));
         else this.log("main", "已记录 CEO 决定", `${decision.id} ${decision.outcome}`);
       }
@@ -925,21 +951,41 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
       }
 
       const hq = await this.hq();
-      if (!(await hq.claimRepo(this.state.slug, repo.url))) {
-        throw new ServiceError(`仓库 ${repo.url} 已属于其他项目，不能混用`, 409);
-      }
-
+      const autoName = source === "github-token" && !input.repoName?.trim() && !input.repoUrl?.trim() && !current.repoUrl;
       if (source === "github-token" && repo.url !== current.repoUrl) {
         this.saveEngineering({ status: "creating-repo", reason: null, repoSource: source });
-        try {
-          repo = await new GitHubClient(this.env.GITHUB_TOKEN!).createRepo(repo.owner, repo.name, `${this.state.name}（${this.state.slug}）`);
-        } catch (err) {
-          await hq.releaseRepo(this.state.slug, repo.url);
-          throw err;
+        const candidates = autoName ? repoNameCandidates(this.state.slug) : [repo.name];
+        let created: RepoRef | null = null;
+        let lastError: unknown = null;
+        for (const candidate of candidates) {
+          const next = parseProductRepo(`https://github.com/${this.env.GITHUB_OWNER}/${candidate}`, this.env);
+          if (!(await hq.claimRepo(this.state.slug, next.url))) {
+            lastError = new ServiceError(`仓库 ${next.url} 已属于其他项目，不能混用`, 409);
+            if (!autoName) throw lastError;
+            continue;
+          }
+          try {
+            created = await new GitHubClient(this.env.GITHUB_TOKEN!).createRepo(
+              next.owner,
+              next.name,
+              `${this.state.name}（${this.state.slug}）`,
+            );
+            break;
+          } catch (err) {
+            await hq.releaseRepo(this.state.slug, next.url);
+            lastError = err;
+            const message = err instanceof Error ? err.message : String(err);
+            if (!autoName || !message.includes("已存在")) throw err;
+          }
         }
+        if (!created) throw lastError instanceof Error ? lastError : new ServiceError("没有可用的仓库名", 409);
+        repo = created;
         this.log("engineering", "已建立本项目独立仓库", repo.url);
+      } else if (!(await hq.claimRepo(this.state.slug, repo.url))) {
+        throw new ServiceError(`仓库 ${repo.url} 已属于其他项目，不能混用`, 409);
       }
       this.saveEngineering({ status: "coding", reason: null, repoUrl: repo.url, repoSource: source, polls: 0 });
+      this.patch({ lastError: null });
 
       const cursor = new CursorClient(this.env.CURSOR_API_KEY);
       const { agent, run } = await cursor.createAgent({
@@ -984,13 +1030,21 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
 
   async refreshEngineering(): Promise<Result<EngineeringState>> {
     const eng = this.engineering();
-    if (eng.status !== "coding" && eng.status !== "committed") return { ok: true, value: eng };
+    if (eng.status === "failed" && eng.prUrl && eng.prUrl !== eng.mergedPrUrl) {
+      this.saveEngineering({ status: "committed", reason: null, polls: 0 });
+    } else if (eng.status === "failed" && (eng.retries ?? 0) < MAX_ENGINEERING_RETRIES && !eng.prUrl) {
+      await this.kickPlanner();
+      return { ok: true, value: this.engineering() };
+    }
+    const current = this.engineering();
+    if (current.status !== "coding" && current.status !== "committed") return { ok: true, value: current };
     const pending = (await this.listSchedules()).some((s) => s.callback === "pollEngineering");
     return { ok: true, value: await this.checkEngineering(!pending) };
   }
 
   private async checkEngineering(scheduleNext: boolean): Promise<EngineeringState> {
     const eng = this.engineering();
+    if (eng.status === "committed" && eng.prUrl) return this.checkPullRequest(eng, eng.polls + 1, async (p) => this.saveEngineering({ ...p, polls: eng.polls + 1 }));
     if (!eng.cursorAgentId || (eng.status !== "coding" && eng.status !== "committed")) return eng;
     const polls = eng.polls + 1;
     const again = async (p: Partial<EngineeringState>) => {
@@ -1038,10 +1092,38 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
       this.log("engineering", "Cursor 研发已提交代码，等 CI 通过后自动合并", progress.prUrl);
       return again({ ...progress, status: "committed", summary, polls: 0 });
     }
+    if (progress.prUrl && run.status !== "FINISHED") {
+      const note = `Cursor 运行结束：${run.status}；PR：${progress.prUrl}`;
+      this.log("engineering", "Cursor 运行未正常结束，但已有 PR，继续检查 CI", note);
+      this.saveEngineering({ ...progress, status: "committed", summary, polls: 0, reason: null });
+      return this.checkPullRequest(this.engineering(), 0, again);
+    }
     const reason =
       run.status === "FINISHED" ? "Cursor 运行结束，但没有在本项目仓库开出新的 PR" : `Cursor 运行结束：${run.status}`;
-    this.log("engineering", "研发未完成", reason);
-    return this.saveEngineering({ ...progress, status: "failed", reason, summary, polls });
+    return this.failEngineeringRun(progress, reason, summary, polls);
+  }
+
+  private async failEngineeringRun(
+    progress: Partial<EngineeringState>,
+    reason: string,
+    summary: string | null,
+    polls: number,
+  ): Promise<EngineeringState> {
+    const eng = this.engineering();
+    const retries = eng.retries ?? 0;
+    const pr = progress.prUrl || eng.prUrl;
+    const detail = `${reason}${pr ? `；PR：${pr}` : ""}；已重试 ${retries}/${MAX_ENGINEERING_RETRIES}`;
+    this.patch({ lastError: `研发失败：${detail}` });
+    this.log("engineering", "研发未完成", detail);
+    const failed = this.saveEngineering({ ...progress, status: "failed", reason: detail, summary, polls });
+    if (retries < MAX_ENGINEERING_RETRIES && CURSOR_FAILED.has(String(progress.runStatus ?? eng.runStatus ?? ""))) {
+      this.saveEngineering({ retries: retries + 1 });
+      this.log("engineering", "研发回炉重试", `第 ${retries + 1}/${MAX_ENGINEERING_RETRIES} 次`);
+      await this.kickPlanner();
+    } else if (retries >= MAX_ENGINEERING_RETRIES) {
+      this.log("main", "停下来等 CEO 决定是否继续", "研发多次失败，需要 CEO 决定是否继续");
+    }
+    return this.engineering();
   }
 
   /** 产品仓库的 PR 不需要 CEO 批准：CI 通过即由研发侧合并，然后交测试；CI 失败退回 Cursor 修复。 */

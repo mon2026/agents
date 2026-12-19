@@ -240,33 +240,31 @@ function renderDecisionForm(f, project, pending) {
     card.classList.remove("gate");
     card.querySelector("h2").textContent = "CEO 决定";
   }
-  const form = f("decision-form");
-  const idSel = form.elements.id;
-  const outSel = form.elements.outcome;
-  const limitLabel = f("limit-label");
-  const order = [...pending, ...Object.keys(DECISIONS).filter((d) => !pending.includes(d))];
-  for (const id of order) idSel.append(el("option", { value: id }, `${DECISIONS[id].title}${pending.includes(id) ? "（待决定）" : ""}`));
-  const sync = () => {
-    const d = DECISIONS[idSel.value];
-    outSel.replaceChildren(...d.outcomes.map((o) => el("option", { value: o }, o)));
-    limitLabel.classList.toggle("hidden", !d.limit);
-    if (d.limit) f("limit-title").textContent = d.limit;
-  };
-  idSel.addEventListener("change", sync);
-  sync();
+  const box = f("decision-cards");
   const errBox = f("decision-error");
-  form.addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const data = Object.fromEntries(new FormData(form));
-    errBox.textContent = "";
-    try {
-      await api(`/projects/${project.slug}/decisions`, { method: "POST", body: JSON.stringify(data) });
-      actionMsg = "";
-      await openProject(project.slug);
-    } catch (err) {
-      errBox.textContent = err.message;
-    }
-  });
+  box.replaceChildren();
+  if (!pending.length) {
+    box.append(el("p", { class: "muted" }, "当前没有待批准事项。"));
+    return;
+  }
+  for (const id of pending) {
+    const title = DECISIONS[id].title;
+    const button = el("button", { type: "button" }, "批准");
+    button.addEventListener("click", async () => {
+      if (!confirm(`确认批准「${title}」？`)) return;
+      errBox.textContent = "";
+      button.disabled = true;
+      try {
+        await api(`/projects/${project.slug}/decisions`, { method: "POST", body: JSON.stringify({ id, oneClick: true }) });
+        actionMsg = "";
+        await openProject(project.slug);
+      } catch (err) {
+        errBox.textContent = err.message;
+        button.disabled = false;
+      }
+    });
+    box.append(el("div", { class: "decision-card" }, el("strong", {}, title), button));
+  }
 }
 
 function renderActions(f, checks, executions) {

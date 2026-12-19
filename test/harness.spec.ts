@@ -100,6 +100,24 @@ describe("planner 按进展派工", () => {
     expect(plan.kind).toBe("engineering-start");
   });
 
+  it("研发取消且未到重试上限时回炉，达到上限后停下来等 CEO", () => {
+    const present = new Set(HANDOFFS.map((h) => h.key));
+    const failed = { ...EMPTY_ENGINEERING, status: "failed" as const, reason: "Cursor 运行结束：CANCELLED", retries: 1 };
+    expect(planNext(input({ stage: "ceo-external", present, decisions: [d1("做")], engineering: failed }))).toMatchObject({
+      kind: "engineering-start",
+    });
+    const exhausted = planNext(
+      input({
+        stage: "ceo-external",
+        present,
+        decisions: [d1("做")],
+        engineering: { ...failed, retries: 3 },
+      }),
+    );
+    expect(exhausted.kind).toBe("wait-ceo");
+    if (exhausted.kind === "wait-ceo") expect(exhausted.report).toContain("研发多次失败，需要 CEO 决定是否继续");
+  });
+
   it("研发写代码时跟踪 engineering；合并后等测试", () => {
     const present = new Set(HANDOFFS.map((h) => h.key));
     expect(
@@ -197,5 +215,44 @@ describe("Main 对话回复", () => {
     expect(text).toContain("D1");
     expect(text).toContain("下一步：");
     expect(text).toContain("对话不能代替门禁");
+    expect(text).toContain("研发：");
+  });
+
+  it("研发失败时回复写出取消原因、重试和 PR，而不是只复述门禁", () => {
+    const project = {
+      slug: "alert",
+      name: "做一个加密货币插针监控",
+      idea: "做一个加密货币插针监控",
+      stage: "ceo-external" as const,
+      createdAt: "",
+      updatedAt: "",
+      job: "idle" as const,
+      jobLabel: null,
+      lastError: "研发失败：Cursor 运行结束：CANCELLED",
+      currentWorker: null,
+      testVerdict: "未测试" as const,
+      notionPageId: null,
+    };
+    const text = replyToCeo(
+      project,
+      input({
+        stage: "ceo-external",
+        present: new Set(HANDOFFS.map((h) => h.key)),
+        decisions: [d1("做")],
+        engineering: {
+          ...EMPTY_ENGINEERING,
+          status: "failed",
+          runStatus: "CANCELLED",
+          reason: "Cursor 运行结束：CANCELLED",
+          retries: 1,
+          prUrl: "https://github.com/mon2026/alert-test/pull/1",
+        },
+      }),
+      "研发怎么样了",
+    );
+    expect(text).toContain("CANCELLED");
+    expect(text).toContain("https://github.com/mon2026/alert-test/pull/1");
+    expect(text).toContain("重试 1 次");
+    expect(text).not.toContain("需要 CEO 决定 D2");
   });
 });

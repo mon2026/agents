@@ -89,16 +89,9 @@
 
     <div class="card gate" data-f="pending-card">
       <h2>等待 CEO 拍板</h2>
-      <p class="muted">每个决定都要写 CEO 原文，并手动输入本项目 slug 确认。没有你的明确批准，agent 不会开发、上线、花钱或对外报价。</p>
-      <form data-f="decision-form" class="decision-form">
-        <label>决定<select name="id"></select></label>
-        <label>结论<select name="outcome"></select></label>
-        <label data-f="limit-label" class="hidden"><span data-f="limit-title">上限</span><input name="limit" maxlength="200" /></label>
-        <label class="wide">CEO 原文<textarea name="note" rows="2" maxlength="2000" required></textarea></label>
-        <label>输入 slug 确认<input name="confirm" required autocomplete="off" /></label>
-        <button type="submit">记录决定</button>
-        <p class="error wide" data-f="decision-error"></p>
-      </form>
+      <p class="muted">每个待批事项点「批准」即可。没有你的明确批准，agent 不会开发、上线、花钱或对外报价。</p>
+      <div data-f="decision-cards" class="decision-cards"></div>
+      <p class="error" data-f="decision-error"></p>
     </div>
 
     <div class="card" data-f="engineering-card">

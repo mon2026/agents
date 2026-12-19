@@ -12,6 +12,7 @@ const agents = new Map<string, { repoUrl: string; runId: string; pr: number; run
 const merged = new Set<string>();
 const pushes = new Map<string, number>();
 const repos = new Set<string>(["taken-repo"]);
+const cancelledRuns = new Map<string, number>();
 const files = new Map<string, { sha: string; content: string }>();
 const secrets = new Map<string, string>();
 const workflowRuns = new Map<string, { id: number; status: string; conclusion: string | null; html_url: string }>();
@@ -145,6 +146,12 @@ export async function mockServices(request: Request): Promise<Response> {
       const a = agents.get(m[1])!;
       if (!m[2]) return json({ id: m[1], status: "IDLE", latestRunId: a.runId });
       const repo = a.repoUrl.replace("https://", "");
+      const name = repoName(a.repoUrl);
+      const seen = cancelledRuns.get(name) ?? 0;
+      if (name.includes("cursor-cancel-always") || (name.includes("cursor-cancel") && seen < 1)) {
+        cancelledRuns.set(name, seen + 1);
+        return json({ id: m[2], status: "CANCELLED", result: null });
+      }
       const branches = Array.from({ length: a.pr }, (_, i) => ({
         repoUrl: repo,
         branch: i ? `cursor/fix-${i}` : "cursor/mvp",

@@ -150,6 +150,8 @@ export interface EngineeringState {
   mergedAt: string | null;
   /** CI 失败或测试不通过后退回研发的次数。 */
   fixRounds: number;
+  /** Cursor 运行非正常结束后自动回炉的次数。 */
+  retries: number;
   testNote: string | null;
   /** 内部预览部署地址（非公开上线）。 */
   deployUrl: string | null;
@@ -177,6 +179,7 @@ export const EMPTY_ENGINEERING: EngineeringState = {
   mergedPrUrl: null,
   mergedAt: null,
   fixRounds: 0,
+  retries: 0,
   testNote: null,
   deployUrl: null,
   deployNote: null,

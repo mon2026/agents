@@ -45,6 +45,17 @@ const decide = (slug: string, body: Record<string, string>) =>
   call(`/projects/${slug}/decisions`, { body: { confirm: slug, ...body } });
 
 describe("鉴权", () => {
+  it("拍板区是一键批准，不再要原文和 slug 输入", async () => {
+    const html = await (await exports.default.fetch(`${BASE}/`)).text();
+    const js = await (await exports.default.fetch(`${BASE}/app.js`)).text();
+    expect(html).toContain("decision-cards");
+    expect(html).not.toContain("data-f=\"decision-form\"");
+    expect(html).not.toContain("CEO 原文");
+    expect(js).toContain("oneClick: true");
+    expect(js).toContain("confirm(`确认批准");
+    expect(js).toContain("批准");
+  });
+
   it("health 不需要令牌，且不泄露令牌", async () => {
     const r = await call("/health", { token: null });
     expect(r.status).toBe(200);
@@ -163,6 +174,21 @@ describe("从想法到 CEO 门禁的完整链路", () => {
     expect(s.handoffs.some((h) => h.key === "engineering-delivery")).toBe(false);
   });
 
+  it("一键批准记录控制台原文，拒绝仍要原文和 slug 确认", async () => {
+    await submit("one-click", "一键批准测试");
+    await waitFor("one-click", "feasibility");
+    const approved = await call("/projects/one-click/decisions", { body: { id: "D1", oneClick: true } });
+    expect(approved.status).toBe(200);
+    const s = await snapshot("one-click");
+    expect(s.decisions.at(-1)).toMatchObject({ id: "D1", outcome: "做", note: "控制台一键批准" });
+    expect(s.audit.some((a) => a.event === "决定 D1：做" && a.detail === "控制台一键批准")).toBe(true);
+
+    await submit("one-click-reject", "一键批准拒绝测试");
+    await waitFor("one-click-reject", "feasibility");
+    expect((await call("/projects/one-click-reject/decisions", { body: { id: "D1", outcome: "不做", note: "先不做" } })).status).toBe(400);
+    expect((await decide("one-click-reject", { id: "D1", outcome: "不做", note: "先不做" })).status).toBe(200);
+  });
+
   it("决定必须写原文并手动输入 slug 确认", async () => {
     expect((await call(`/projects/${slug}/decisions`, { body: { id: "D1", outcome: "做", note: "做" } })).status).toBe(400);
     expect(
@@ -183,8 +209,8 @@ describe("从想法到 CEO 门禁的完整链路", () => {
     expect(s.handoffs.length).toBe(20);
     expect(new Set(s.handoffs.map((h) => h.role)).size).toBe(9);
     expect(s.handoffs.some((h) => h.key === "marketing-plan")).toBe(true);
-    expect(s.pending).toEqual(["D2", "D3", "D4"]);
-    expect(s.ceoReport.waitingForCeo).toBe(true);
+    expect(s.pending).toEqual([]);
+    expect(s.pending).not.toContain("D2");
     expect(s.workspace["decisions/ceo-decisions.md"]).toContain("CEO 原文：批准开发第一期");
     expect(s.project.testVerdict).toBe("未测试");
   });
@@ -426,18 +452,41 @@ describe("研发流水线：建仓 → Cursor 写代码 → 内部预览", () =>
   it("仓库已存在时不抢用；CEO 只能指定公司账号下、不属于其他项目、不是公司系统的仓库", async () => {
     const slug = "taken-repo";
     await approvedProject(slug);
-    const failed = await waitForEngineering(slug, ["failed"]);
-    expect(failed.engineering.reason).toContain("已存在");
+    const started = await waitForEngineering(slug, ["coding"]);
+    expect(started.engineering.repoUrl).toBe("https://github.com/mon2026/taken-repo-app");
+    expect(started.audit.some((a) => a.event === "已建立本项目独立仓库" && a.detail === "https://github.com/mon2026/taken-repo-app")).toBe(true);
 
-    expect((await engineering(slug, { op: "start", repoUrl: "https://github.com/mon2026/agents" })).status).toBe(400);
-    expect((await engineering(slug, { op: "start", repoUrl: "https://github.com/someone/x" })).status).toBe(400);
-    const stolen = await engineering(slug, { op: "start", repoUrl: "https://github.com/mon2026/eng-flow" });
-    expect(stolen.status).toBe(409);
-    expect(stolen.body.error).toContain("其他项目");
+  });
 
-    const ok = await engineering(slug, { op: "start", repoUrl: "https://github.com/mon2026/taken-repo" });
-    expect(ok.status).toBe(200);
-    expect(ok.body).toMatchObject({ status: "coding", repoSource: "ceo-provided" });
+  it("Cursor 取消且没有 PR 时记录失败并自动回炉，重试成功后继续", async () => {
+    const slug = "cursor-cancel";
+    await approvedProject(slug);
+    await waitForEngineering(slug, ["coding"]);
+    const refresh = async () => (await call(`/projects/${slug}/engineering`, { body: { op: "refresh" } })).body;
+    await refresh();
+    const retried = await waitForEngineering(slug, ["coding"]);
+    expect(retried.engineering.retries).toBe(1);
+    expect(retried.audit.some((a) => a.event === "研发未完成" && (a.detail ?? "").includes("CANCELLED"))).toBe(true);
+    expect(retried.audit.some((a) => a.event === "研发回炉重试")).toBe(true);
+    expect(await refresh()).toMatchObject({ status: "committed", prUrl: `https://github.com/mon2026/${slug}/pull/1` });
+  });
+
+  it("Cursor 连续取消达到重试上限后停下，等 CEO 决定是否继续", async () => {
+    const slug = "cursor-cancel-always";
+    await approvedProject(slug);
+    await waitForEngineering(slug, ["coding"]);
+    for (let i = 0; i < 8; i++) {
+      await call(`/projects/${slug}/engineering`, { body: { op: "refresh" } });
+      const s = await snapshot(slug);
+      if (s.engineering.status === "failed" && (s.engineering.retries ?? 0) >= 3) break;
+      await waitForEngineering(slug, ["coding", "failed"]);
+    }
+    const s = await snapshot(slug);
+    expect(s.engineering.status).toBe("failed");
+    expect(s.engineering.retries).toBe(3);
+    expect(s.ceoReport.summary).toContain("研发多次失败，需要 CEO 决定是否继续");
+    expect(s.pending).toEqual(["D5"]);
+    expect(s.project.lastError).toContain("CANCELLED");
   });
 
   it("Cursor 无法访问仓库时标记失败并说明原因", async () => {
@@ -446,6 +495,11 @@ describe("研发流水线：建仓 → Cursor 写代码 → 内部预览", () =>
     const s = await waitForEngineering(slug, ["failed"]);
     expect(s.engineering.repoUrl).toBe(`https://github.com/mon2026/${slug}`);
     expect(s.engineering.reason).toContain("Cursor 无法使用该仓库");
+    expect((await engineering(slug, { op: "start", repoUrl: "https://github.com/mon2026/agents" })).status).toBe(400);
+    expect((await engineering(slug, { op: "start", repoUrl: "https://github.com/someone/x" })).status).toBe(400);
+    const stolen = await engineering(slug, { op: "start", repoUrl: "https://github.com/mon2026/eng-flow" });
+    expect(stolen.status).toBe(409);
+    expect(stolen.body.error).toContain("其他项目");
   });
 
   it("停止的项目不能启动研发", async () => {

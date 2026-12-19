@@ -1,4 +1,4 @@
-import { pendingCeoDecisions } from "../domain/gates";
+import { MAX_ENGINEERING_RETRIES, pendingCeoDecisions, pendingContext } from "../domain/gates";
 import { DECISION_TITLES, type Decision, type DecisionId, type ProjectState } from "../domain/types";
 import { explainPlan, planNext, type PlannerInput, type PlannerReasoning } from "./planner";
 
@@ -10,16 +10,30 @@ export interface CeoReport {
 
 /** Main 只根据项目状态给 CEO 写汇报，不派工。 */
 export function reportToCeo(project: ProjectState, input: PlannerInput): CeoReport {
-  const pending = pendingCeoDecisions(project.stage, input.present, input.decisions);
+  const pending = pendingCeoDecisions(project.stage, input.present, input.decisions, pendingContext(input.engineering, input.testVerdict));
   const plan = planNext(input);
   if (project.stage === "stopped") {
     return { waitingForCeo: false, pending: [], summary: `项目「${project.name}」已停止。` };
+  }
+  if (input.engineering.status === "failed" && (input.engineering.retries ?? 0) >= MAX_ENGINEERING_RETRIES) {
+    return {
+      waitingForCeo: true,
+      pending: pending.length ? pending : ["D5"],
+      summary: `研发多次失败，需要 CEO 决定是否继续。${input.engineering.reason ? `原因：${input.engineering.reason}` : ""}`.trim(),
+    };
   }
   if (pending.length) {
     return {
       waitingForCeo: true,
       pending,
       summary: `项目「${project.name}」停在门禁，需要 CEO 决定 ${pending.join("、")}。`,
+    };
+  }
+  if (input.engineering.status === "failed") {
+    return {
+      waitingForCeo: false,
+      pending: [],
+      summary: `项目「${project.name}」研发失败：${input.engineering.reason || project.lastError || "Cursor 运行未正常结束"}。将回炉重试（已重试 ${input.engineering.retries ?? 0}/${MAX_ENGINEERING_RETRIES}）。`,
     };
   }
   if (project.job === "running") {
@@ -53,7 +67,7 @@ export interface ChatMessage {
 function pendingLine(pending: string[]): string {
   if (!pending.length) return "当前没有待你批准的事项。";
   const titles = pending.map((id) => `${id} ${DECISION_TITLES[id as DecisionId] ?? ""}`.trim());
-  return `待你批准：${titles.join("、")}。请在下方「等待 CEO 拍板」作决定，对话不能代替门禁，也不能跳过 slug 确认。`;
+  return `待你批准：${titles.join("、")}。请在下方「等待 CEO 拍板」点批准，对话不能代替门禁。`;
 }
 
 function nextLine(reasoning: PlannerReasoning): string {
@@ -80,8 +94,12 @@ export function replyToCeo(
     pendingLine(report.pending),
     nextLine(reasoning),
   ];
-  if (project.job === "error" && project.lastError) {
-    lines.push(`上次派工失败：${project.lastError}`);
+  const eng = input.engineering;
+  lines.push(
+    `研发：${eng.status}${eng.runStatus ? `，Cursor ${eng.runStatus}` : ""}${eng.reason ? `，${eng.reason}` : ""}。重试 ${eng.retries ?? 0} 次。${eng.prUrl ? `PR：${eng.prUrl}` : "尚无 PR。"}`,
+  );
+  if (project.lastError) {
+    lines.push(`上次失败：${project.lastError}`);
   }
   lines.push("开发、上线、花钱、报价仍须你在门禁表单里明确批准；批准后才会真正执行。");
   return lines.join("\n");
