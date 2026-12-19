@@ -1,4 +1,5 @@
-import { ROLES, type HandoffDef } from "./domain/catalog";
+import { roleTitle, type HandoffDef } from "./domain/catalog";
+import { workerById } from "./harness/registry";
 import type { HandoffSource } from "./domain/types";
 import { TEMPLATES } from "./templates.generated";
 
@@ -34,13 +35,16 @@ export function fillTemplate(def: HandoffDef, ctx: GenerationContext): string {
 }
 
 export function buildPrompt(def: HandoffDef, ctx: GenerationContext): { system: string; user: string } {
-  const role = ROLES[def.role];
+  const worker = workerById(def.role);
   const system = [
-    `你是一家虚拟软件公司的「${role.title}」岗位 agent。职责：${role.duty}`,
+    worker?.prompt ?? `你是一家虚拟软件公司的「${roleTitle(def.role)}」岗位 agent。`,
+    worker ? `职责：${worker.duty}` : "",
     `你只为项目「${ctx.name}」（slug: ${ctx.slug}）工作，不得引用或混入其他项目。`,
     "公司铁律：未经 CEO 在控制台明确批准，不得公开部署、不得花钱、不得对外发信、报价或收款。你写的一切都是草稿。",
     "只输出 Markdown 正文，不要输出解释或代码围栏。用简体中文。保留模板的标题结构，把 `<待填>` 换成实际内容。",
-  ].join("\n");
+  ]
+    .filter(Boolean)
+    .join("\n");
 
   const prev = ctx.previous
     .map((p) => `### ${p.title}\n${p.content.slice(0, MAX_CONTEXT_CHARS_PER_DOC)}`)
@@ -66,7 +70,7 @@ function templateDraft(def: HandoffDef, ctx: GenerationContext, reason: string):
     "",
     "---",
     "",
-    `> 模板占位稿：${reason}。请检查 Workers AI 或 DeepSeek 后重新生成，或由「${ROLES[def.role].title}」人工补全。`,
+    `> 模板占位稿：${reason}。请检查 Workers AI 或 DeepSeek 后重新生成，或由「${roleTitle(def.role)}」人工补全。`,
     ">",
     `> CEO 想法原文：${ctx.idea.replace(/\n/g, " ")}`,
   ].join("\n");

@@ -1,3 +1,4 @@
+import { MAIN_AGENT, PLANNER_AGENT, WORKERS, workerById } from "../harness/registry";
 import type { RoleId, Stage } from "./types";
 
 export interface RoleDef {
@@ -6,53 +7,14 @@ export interface RoleDef {
   duty: string;
 }
 
-export const ROLES: Record<RoleId, RoleDef> = {
-  coordinator: {
-    id: "coordinator",
-    title: "协调者",
-    duty: "登记项目、派工、收交接物、在 CEO 门禁处停住。",
-  },
-  product: {
-    id: "product",
-    title: "产品经理",
-    duty: "写想法卡、可行性备忘录、需求与验收；统一本项目的产品事实和禁止承诺清单。",
-  },
-  research: {
-    id: "research",
-    title: "竞品调研",
-    duty: "在可行性阶段整理同类产品、定价、渠道、用户抱怨和差异化机会，为做不做提供证据。",
-  },
-  monitor: {
-    id: "monitor",
-    title: "竞品长期监控",
-    duty: "基于调研名单建立监控名单、节奏和基线，按周写变化周报；不另起一套互相矛盾的名单。",
-  },
-  engineering: {
-    id: "engineering",
-    title: "研发",
-    duty: "按已批准需求写研发计划与交付说明（Workers AI 草稿）；CEO 批准开发后，在本项目独立 GitHub 仓库里由 Cursor Cloud Agent 写最小可用代码并开 PR；产品仓库的 PR 不需要 CEO 批准，CI 通过后由研发侧合并，再交测试。不部署、不公开上线。",
-  },
-  qa: {
-    id: "qa",
-    title: "测试",
-    duty: "研发 PR 合并后，按验收清单实测并在控制台登记结论；不通过就退回研发修复，通过后才能部署内部预览。没有实测过时结论只能是未测试。",
-  },
-  ops: {
-    id: "ops",
-    title: "运维",
-    duty: "准备 Cloudflare 发布检查单、环境与回滚说明；测试通过后，把代码部署到本项目独立 Worker 的内部预览并登记地址；未经 CEO 批准 D2 不公开上线。",
-  },
-  growth: {
-    id: "growth",
-    title: "推广投放",
-    duty: "写投放计划、素材草稿、预算申请和合格线索标准；未经 CEO 批准不花钱投放。",
-  },
-  sales: {
-    id: "sales",
-    title: "销售",
-    duty: "写销售手册、演示脚本、报价草稿和线索表；未经 CEO 批准不对外报价收款。",
-  },
-};
+/** 岗位展示用。worker 名单来自注册表，另含 main / planner。 */
+export const ROLES: Record<string, RoleDef> = Object.fromEntries(
+  [MAIN_AGENT, PLANNER_AGENT, ...WORKERS].map((r) => [r.id, { id: r.id, title: r.title, duty: r.duty }]),
+);
+
+export function roleTitle(id: string): string {
+  return ROLES[id]?.title ?? workerById(id)?.title ?? id;
+}
 
 export interface HandoffDef {
   key: string;
@@ -253,6 +215,26 @@ export const HANDOFFS: HandoffDef[] = [
     template: "weekly-report",
     dependsOn: ["watchlist", "baseline"],
     guidance: `${FACT_RULE} 无法联网复查时，本周变化写「未复查：需人工按监控名单核对公开来源」。`,
+  },
+  {
+    key: "marketing-plan",
+    title: "市场与社交媒体计划",
+    role: "marketing",
+    stage: "build",
+    path: "handoffs/marketing-plan.md",
+    template: "marketing-plan",
+    dependsOn: ["requirements-acceptance"],
+    guidance: "只写计划和节奏，全文标「草稿，未批准」。未经 CEO 批准不得对外发布、发帖或群发。",
+  },
+  {
+    key: "social-drafts",
+    title: "社交媒体内容草稿",
+    role: "marketing",
+    stage: "build",
+    path: "handoffs/social-drafts.md",
+    template: "social-drafts",
+    dependsOn: ["requirements-acceptance", "marketing-plan"],
+    guidance: "只写需求里已确认能做到的能力，不写价格，不夸大，不说成已经发布。",
   },
 ];
 

@@ -1,5 +1,5 @@
 import { Agent, getAgentByName } from "agents";
-import { HANDOFF_BY_KEY, ROLES, handoffsForStage, type HandoffDef } from "../domain/catalog";
+import { HANDOFF_BY_KEY, handoffsForStage, roleTitle, type HandoffDef } from "../domain/catalog";
 import {
   GateError,
   assertCanGenerate,
@@ -25,6 +25,8 @@ import {
   type RoleId,
   type Stage,
 } from "../domain/types";
+import { reportToCeo, type CeoReport } from "../harness/main";
+import { describeHarness, planNext, type HarnessView, type PlannerInput } from "../harness/planner";
 import {
   CURSOR_ACTIVE,
   CursorClient,
@@ -79,6 +81,8 @@ export interface ProjectSnapshot {
   externalActions: Record<ExternalActionKind, ExternalActionCheck>;
   engineering: EngineeringState;
   workspace: Record<string, string>;
+  harness: HarnessView;
+  ceoReport: CeoReport;
 }
 
 const EMPTY: ProjectState = {
@@ -91,6 +95,7 @@ const EMPTY: ProjectState = {
   job: "idle",
   jobLabel: null,
   lastError: null,
+  currentWorker: null,
   testVerdict: "未测试",
   notionPageId: null,
 };
@@ -165,14 +170,26 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
     }));
   }
 
+  private plannerInput(forceKeys?: string[] | null): PlannerInput {
+    return {
+      stage: this.state.stage,
+      present: this.present(),
+      decisions: this.decisions(),
+      engineering: this.engineering(),
+      testVerdict: this.state.testVerdict,
+      forceKeys: forceKeys ?? null,
+    };
+  }
+
   snapshot(): Result<ProjectSnapshot> {
     if (!this.state.slug) return { ok: false, status: 404, error: "项目不存在" };
-    const project = this.state;
+    const project = { ...EMPTY, ...this.state, currentWorker: this.state.currentWorker ?? null };
     const decisions = this.decisions();
     const present = this.present();
     const handoffs = this.handoffs();
     const kinds: ExternalActionKind[] = ["public_deploy", "ad_spend", "external_quote"];
     const engineering = this.engineering();
+    const input = this.plannerInput();
     const workspace: Record<string, string> = {
       "README.md": renderReadme(project, engineering),
       "STATUS.md": renderStatus(project, present, decisions, engineering),
@@ -192,6 +209,8 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
         ) as Record<ExternalActionKind, ExternalActionCheck>,
         engineering,
         workspace,
+        harness: describeHarness(project, input),
+        ceoReport: reportToCeo(project, input),
       },
     };
   }
@@ -225,53 +244,74 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
     const now = new Date().toISOString();
     this.setState({ ...EMPTY, ...input, createdAt: now, updatedAt: now });
     this.log("ceo", "提交想法", input.idea);
-    this.log("coordinator", "登记独立项目", `slug=${input.slug}；GitHub、Cloudflare 待建；Notion ${notionEnabled(this.env) ? "将同步" : "未配置"}`);
-    await this.dispatch("intake");
+    this.log("main", "接收想法并登记独立项目", `slug=${input.slug}；GitHub、Cloudflare 待建；Notion ${notionEnabled(this.env) ? "将同步" : "未配置"}`);
+    await this.kickPlanner();
     return { ok: true, value: this.state };
   }
 
-  /** 协调者派工：门禁通过才入队；队列执行时会再检查一次。 */
-  private async dispatch(stage: GenerationStage, keys?: string[]) {
-    assertCanGenerate(this.state, this.decisions(), stage);
-    const label = keys?.length
-      ? keys.map((k) => HANDOFF_BY_KEY.get(k)?.title ?? k).join("、")
-      : `${stage} 阶段全部岗位`;
-    this.patch({ job: "running", jobLabel: label, lastError: null });
-    this.log("coordinator", "派工", label);
-    await this.queue("runRoles", { stage, keys: keys ?? null });
+  /** Main 把活交给 planner；planner 再按注册表派给 worker。 */
+  private async kickPlanner(forceKeys?: string[]) {
+    this.patch({ job: "running", jobLabel: "Planner 正在决定下一步", lastError: null, currentWorker: null });
+    this.log("main", "交给 Planner", forceKeys?.length ? `重做：${forceKeys.join("、")}` : "按当前进展派工");
+    await this.queue("runHarness", { forceKeys: forceKeys ?? null });
   }
 
-  async runRoles(payload: { stage: GenerationStage; keys: string[] | null }) {
+  async runHarness(payload: { forceKeys: string[] | null }) {
+    const remaining = payload.forceKeys ? [...payload.forceKeys] : null;
     try {
-      assertCanGenerate(this.state, this.decisions(), payload.stage);
-      const defs = handoffsForStage(payload.stage).filter(
-        (d) => !payload.keys || payload.keys.includes(d.key),
-      );
-      for (const def of defs) await this.produce(def);
-
-      const next = stageAfterHandoffs(this.state.stage, this.present());
-      if (next !== this.state.stage) {
-        await this.setStage(next, "coordinator", "本阶段交接物已齐");
-        if (next === "feasibility") {
-          this.patch({ jobLabel: "feasibility 阶段全部岗位" });
-          this.log("coordinator", "派工", "feasibility 阶段全部岗位");
-          await this.queue("runRoles", { stage: "feasibility", keys: null });
+      for (let i = 0; i < 40; i++) {
+        if (remaining && remaining.length === 0) {
+          this.patch({ job: "idle", jobLabel: null, currentWorker: null });
+          const pending = pendingCeoDecisions(this.state.stage, this.present(), this.decisions());
+          if (pending.length) this.log("main", "停下来等 CEO 批准", pending.join("、"));
+          else this.log("main", "向 CEO 汇报进展", "指定交接物已重做");
           return;
         }
+        const plan = planNext(this.plannerInput(remaining));
+        this.log("planner", "决定下一步", plan.kind === "handoff" ? `${plan.workerId} · ${plan.title}` : plan.kind);
+
+        if (plan.kind === "handoff") {
+          const def = HANDOFF_BY_KEY.get(plan.key);
+          if (!def) throw new Error(`未知交接物 ${plan.key}`);
+          assertCanGenerate(this.state, this.decisions(), def.stage);
+          await this.produce(def);
+          if (remaining) {
+            const idx = remaining.indexOf(plan.key);
+            if (idx >= 0) remaining.splice(idx, 1);
+          }
+          const next = stageAfterHandoffs(this.state.stage, this.present());
+          if (next !== this.state.stage) await this.setStage(next, "planner", "本阶段交接物已齐");
+          continue;
+        }
+
+        if (plan.kind === "engineering-start") {
+          this.patch({ job: "idle", jobLabel: null, currentWorker: null });
+          await this.startEngineering({}, true);
+          const pending = pendingCeoDecisions(this.state.stage, this.present(), this.decisions());
+          if (pending.length) this.log("main", "停下来等 CEO 批准", pending.join("、"));
+          return;
+        }
+
+        this.patch({ job: "idle", jobLabel: null, currentWorker: null });
+        if (plan.kind === "wait-ceo") this.log("main", "停下来等 CEO 批准", plan.pending.join("、"));
+        else this.log("main", "向 CEO 汇报进展", plan.kind === "track" || plan.kind === "wait-worker" ? plan.activity : plan.report);
+        return;
       }
-      this.patch({ job: "idle", jobLabel: null });
-      if (payload.stage === "build" && this.engineering().status === "not-started") {
-        await this.startEngineering({}, true);
-      }
+      throw new Error("Planner 循环次数过多，已停止");
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      this.patch({ job: "error", jobLabel: null, lastError: msg });
-      this.log("coordinator", "派工失败", msg);
+      this.patch({ job: "error", jobLabel: null, lastError: msg, currentWorker: null });
+      this.log("planner", "派工失败", msg);
     }
   }
 
+  /** 兼容旧队列名：若还有未跑完的 runRoles，转到 harness。 */
+  async runRoles(payload: { stage: GenerationStage; keys: string[] | null }) {
+    await this.runHarness({ forceKeys: payload.keys });
+  }
+
   private async produce(def: HandoffDef) {
-    this.patch({ jobLabel: `${ROLES[def.role].title}：${def.title}` });
+    this.patch({ jobLabel: `${roleTitle(def.role)}：${def.title}`, currentWorker: def.role });
     const all = new Map(this.handoffs().map((h) => [h.key, h]));
     const decisions = this.decisions();
     const gen = await generateHandoff(this.env, def, {
@@ -304,7 +344,7 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
       renderReadme(this.state),
     );
     this.patch({ notionPageId: id });
-    this.log("coordinator", "已建立 Notion 项目页", id);
+    this.log("planner", "已建立 Notion 项目页", id);
     return id;
   }
 
@@ -321,7 +361,7 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
         this.sql`UPDATE handoffs SET notion_page_id = ${pageId} WHERE key = ${key}`;
       }
     } catch (err) {
-      this.log("coordinator", "Notion 同步失败（不影响项目推进）", err instanceof Error ? err.message : String(err));
+      this.log("planner", "Notion 同步失败（不影响项目推进）", err instanceof Error ? err.message : String(err));
     }
   }
 
@@ -353,7 +393,14 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
 
       const next = stageAfterDecision(this.state.stage, input);
       await this.setStage(next, "ceo", `${decision.id} ${decision.outcome}`);
-      if (next === "build" && input.id === "D1") await this.dispatch("build");
+      if (next === "build" && input.id === "D1") await this.kickPlanner();
+      else if (input.id === "D1" && (input.outcome === "改方向" || input.outcome === "只验证先不开发")) {
+        this.log("main", "停下来等后续安排", input.outcome);
+      } else {
+        const pending = pendingCeoDecisions(this.state.stage, this.present(), this.decisions());
+        if (pending.length) this.log("main", "停下来等 CEO 批准", pending.join("、"));
+        else this.log("main", "已记录 CEO 决定", `${decision.id} ${decision.outcome}`);
+      }
       if (notionEnabled(this.env)) await this.queue("syncDecisionsToNotion", {});
       return { ok: true, value: this.state };
     } catch (err) {
@@ -366,9 +413,10 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
     try {
       if (this.state.job === "running") throw new GateError("岗位还在工作，请稍后", 409);
       const valid = new Set(handoffsForStage(input.stage).map((d) => d.key));
-      const keys = input.keys?.filter((k) => valid.has(k));
-      if (input.keys && !keys?.length) throw new GateError("没有可重做的交接物", 400);
-      await this.dispatch(input.stage, keys);
+      const keys = (input.keys?.length ? input.keys : [...valid]).filter((k) => valid.has(k));
+      if (!keys.length) throw new GateError("没有可重做的交接物", 400);
+      assertCanGenerate(this.state, this.decisions(), input.stage);
+      await this.kickPlanner(keys);
       return { ok: true, value: this.state };
     } catch (err) {
       return fail(err);
@@ -382,11 +430,11 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
     const check = checkExternalAction(this.state, this.decisions(), input.kind);
     const title = EXTERNAL_ACTION_TITLES[input.kind] ?? input.kind;
     if (!check.allowed) {
-      this.log("coordinator", `拒绝对外动作：${title}`, check.reason);
+      this.log("main", `拒绝对外动作：${title}`, check.reason);
       return { ok: false, status: 403, error: check.reason };
     }
     const message = `已登记「${title}」执行请求。系统不会自动执行，请由 CEO 或获授权的人在真实账号中手动操作，并把结果记回本项目。`;
-    this.log("coordinator", `登记对外动作：${title}`, `${check.reason}；${input.note ?? ""}`);
+    this.log("main", `登记对外动作：${title}`, `${check.reason}；${input.note ?? ""}`);
     return { ok: true, value: { check, executed: false, message } };
   }
 

@@ -102,6 +102,12 @@ describe("从想法到 CEO 门禁的完整链路", () => {
     expect([...roles].sort()).toEqual(["monitor", "product", "research"]);
     expect(s.workspace["STATUS.md"]).toContain("等待 CEO 决定 D1");
     expect(s.workspace["README.md"]).toContain("GitHub 待建");
+    expect(s.harness.main.status).toBe("waiting");
+    expect(s.harness.planner.activity).toContain("门禁");
+    expect(s.ceoReport.waitingForCeo).toBe(true);
+    expect(s.harness.workers.map((w) => w.id)).toEqual(expect.arrayContaining(["product", "engineering", "qa", "ops", "growth", "sales", "marketing"]));
+    expect(s.audit.some((a) => a.actor === "main")).toBe(true);
+    expect(s.audit.some((a) => a.actor === "planner")).toBe(true);
   });
 
   it("未经 CEO 批准，build 岗位不能开工，对外动作全部拒绝", async () => {
@@ -132,9 +138,11 @@ describe("从想法到 CEO 门禁的完整链路", () => {
     const s = await waitFor(slug, "ceo-external");
     const keys = new Set(s.handoffs.map((h) => h.key));
     for (const def of handoffsForStage("build")) expect(keys.has(def.key)).toBe(true);
-    expect(s.handoffs.length).toBe(18);
-    expect(new Set(s.handoffs.map((h) => h.role)).size).toBe(8);
+    expect(s.handoffs.length).toBe(20);
+    expect(new Set(s.handoffs.map((h) => h.role)).size).toBe(9);
+    expect(s.handoffs.some((h) => h.key === "marketing-plan")).toBe(true);
     expect(s.pending).toEqual(["D2", "D3", "D4"]);
+    expect(s.ceoReport.waitingForCeo).toBe(true);
     expect(s.workspace["decisions/ceo-decisions.md"]).toContain("CEO 原文：批准开发第一期");
     expect(s.project.testVerdict).toBe("未测试");
   });

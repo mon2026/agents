@@ -8,16 +8,10 @@ export const STAGES = [
 ] as const;
 export type Stage = (typeof STAGES)[number];
 
-export type RoleId =
-  | "coordinator"
-  | "product"
-  | "research"
-  | "monitor"
-  | "engineering"
-  | "qa"
-  | "ops"
-  | "growth"
-  | "sales";
+/** Worker 角色 id。具体名单以 harness 注册表为准，新增角色不必改这个类型。 */
+export type RoleId = string;
+
+export type HarnessActor = "main" | "planner" | "ceo" | "system" | RoleId;
 
 export type DecisionId = "D1" | "D2" | "D3" | "D4" | "D5";
 
@@ -81,7 +75,7 @@ export interface Handoff {
 
 export interface AuditEntry {
   at: string;
-  actor: RoleId | "ceo" | "system";
+  actor: HarnessActor;
   event: string;
   detail?: string;
 }
@@ -96,6 +90,8 @@ export interface ProjectState {
   job: JobStatus;
   jobLabel: string | null;
   lastError: string | null;
+  /** 当前正在干活的 worker id；空闲时为 null。 */
+  currentWorker: string | null;
   /** 测试岗给出的结论。MVP 没有真实产品可测，保持「未测试」。 */
   testVerdict: "未测试" | "通过" | "不通过";
   notionPageId: string | null;

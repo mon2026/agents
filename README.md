@@ -1,30 +1,48 @@
-# 虚拟软件公司（第一期 MVP）
+# 虚拟软件公司（harness 架构）
 
-CEO 在控制台提一个想法，系统就为它登记一个独立项目，再由各岗位 agent 按阶段门禁推进：
+CEO 在控制台提一个想法，系统就为它登记一个独立项目。公司按 harness 运转：
+
+```text
+CEO ⇄ Main（只沟通、汇报、在门禁处停下）
+         ↓
+      Planner（按需求、目标和当前进展决定下一步找哪个 worker，并跟踪进度）
+         ↓
+      Workers（产品经理、研发、测试、投放、销售、运维、市场与社交媒体运营……可继续新增）
+```
+
+阶段门禁不变：
 
 ```text
 intake → feasibility →（CEO 决定 D1）→ build → ceo-external →（CEO 决定 D2/D3/D4）→ operate
                           └ 不做 / D5 停止 → stopped
 ```
 
-运行在 Cloudflare Workers 上，用 [Cloudflare Agents SDK](https://developers.cloudflare.com/agents/)（`agents` 包）实现。各岗位写交接文档先用 Workers AI，Workers AI 额度用完或调用失败时改用 DeepSeek（可选）；CEO 批准开发后，研发用 Cursor Cloud Agents 在本项目独立 GitHub 仓库里写代码。
+运行在 Cloudflare Workers 上，用 [Cloudflare Agents SDK](https://developers.cloudflare.com/agents/)（`agents` 包）实现。各 worker 写交接文档先用 Workers AI，Workers AI 额度用完或调用失败时改用 DeepSeek（可选）；CEO 批准开发后，研发用 Cursor Cloud Agents 在本项目独立 GitHub 仓库里写代码。产品仓库的 PR 在 CI 通过后自动合并并交给测试；测试不通过退回研发。
 
 需求来源：Project 资料库中的《通用公司框架》《想法启动流程》《虚拟软件公司落地说明》与 `docs/company/templates/`（模板已复制到本仓库 `templates/`）。
 
 ## 第一期做了什么
 
-| 阶段 | 自动产出的交接物 | 岗位 agent |
+| 阶段 | 自动产出的交接物 | worker |
 | --- | --- | --- |
 | intake | 想法卡 | 产品经理 |
 | feasibility | 市场与竞品调研；竞品监控名单与节奏、监控基线；可行性备忘录 | 竞品调研、竞品长期监控、产品经理 |
-| 门禁 D1 | CEO 在控制台决定：做 / 不做 / 改方向 / 只验证先不开发 | CEO |
-| build（D1=做 之后） | 需求与验收；研发计划与交付说明；测试计划与报告；发布检查单、环境与回滚；投放计划、素材草稿、预算申请；销售手册、演示脚本、报价草稿、线索表；首份竞品周报 | 产品经理、研发、测试、运维、推广投放、销售、竞品长期监控 |
-| 门禁 D2/D3/D4 | CEO 分别决定：是否公开上线、是否花钱投放、是否对外报价收款 | CEO |
+| 门禁 D1 | CEO 在控制台决定：做 / 不做 / 改方向 / 只验证先不开发 | CEO（Main 停下等待） |
+| build（D1=做 之后） | 需求与验收；研发计划与交付说明；测试计划与报告；发布检查单、环境与回滚；投放计划、素材草稿、预算申请；销售手册、演示脚本、报价草稿、线索表；首份竞品周报；市场与社交媒体计划、内容草稿 | 产品经理、研发、测试、运维、推广投放、销售、竞品长期监控、市场与社交媒体运营 |
+| 门禁 D2/D3/D4 | CEO 分别决定：是否公开上线、是否花钱投放、是否对外报价收款 | CEO（Main 停下等待） |
 
-- 协调者逻辑在每个项目的 Agent 里：登记项目、按阶段派工、收交接物、在门禁处停住、写审计记录。
+- **Main** 只和 CEO 沟通：接收想法、汇报进展、在需要批准时停下来。不派工、不写交接物。
+- **Planner** 根据需求、目标、当前进展和交接物依赖，决定下一步找哪个 worker，并跟踪进度。
+- **Worker** 在 `src/harness/registry.ts` 注册，每人有自己的提示词和工具，定位是该领域专家。
 - 每份交接物页眉都写本项目的 slug 和名称，并标「草稿，未经 CEO 批准不得对外使用」。
 - 每份交接物在页眉和控制台里都标明实际用的模型（Workers AI、DeepSeek 备用或模板占位）。
-- 测试结论目前固定为「未测试」，所以 D2「公开上线」还无法被批准，这是有意的；记录实测结论的入口留到下一期。
+- 控制台「Harness 分工」展示 Main、Planner 和各 worker 当前在干什么。
+
+### 怎样新增一个 worker 角色
+
+1. 在 `src/harness/registry.ts` 的 `WORKERS` 数组里加一条：`id`、`title`、`duty`、`prompt`、`tools`。
+2. 如需交接物，在 `src/domain/catalog.ts` 的 `HANDOFFS` 里挂上该 `role`，并补 `templates/` 后执行 `npm run templates`。
+3. Planner 按注册表和交接物依赖派工，不必改派工名单。控制台会自动列出新角色。
 
 ### 研发流水线（D1=做 之后）
 
@@ -56,7 +74,7 @@ build 阶段草稿齐（含需求与验收、研发计划）
 
 门禁规则集中在 `src/domain/gates.ts`，所有改变状态的入口都要经过它：
 
-- **批准开发**：没有 D1「做」时，build 阶段任何岗位都不能派工（派工入队时检查一次，队列执行时再检查一次）。
+- **批准开发**：没有 D1「做」时，build 阶段任何 worker 都不能派工（Planner 选下一步时检查一次，worker 执行时再检查一次）。
 - **公开上线**：需要 D2「批准」，且测试结论为「通过」。
 - **花钱投放**：需要 D3「批准」，且批准时必须写预算上限。
 - **对外报价收款**：需要 D4「批准」，且批准时必须写价格或折扣边界。
@@ -95,7 +113,7 @@ npm run typecheck
 npm run check       # 类型检查 + 测试 + wrangler deploy --dry-run（只打包，不上传）
 ```
 
-测试覆盖：门禁规则、阶段推进、决定校验；鉴权；从提交想法到 D1 门禁的完整链路；D1 批准后 build 阶段 13 份草稿全部生成；未批准时对外动作被拒、批准后只登记不执行；项目之间互不影响；改方向后重做可行性；Workers AI 返回解析、DeepSeek 备用与模板回退；Notion 块转换与分批写入；研发流水线（D1 前拒绝、自动建仓、Cursor 开工与完成、CI 通过后自动合并、CI 失败退回原 PR 修复、测试不通过退回并开新 PR、测试通过前不能登记部署、仓库归属校验、Cursor 无权限时失败、内部预览登记）。GitHub、Cursor、DeepSeek 在测试里由 `test/mock-services.ts` 假服务代替，不会真的调用。
+测试覆盖：门禁规则、阶段推进、决定校验；鉴权；从提交想法到 D1 门禁的完整链路；D1 批准后 build 阶段草稿全部生成（含市场与社交媒体）；harness 注册表、Planner 派工和 Main 门禁汇报；未批准时对外动作被拒、批准后只登记不执行；项目之间互不影响；改方向后重做可行性；Workers AI 返回解析、DeepSeek 备用与模板回退；Notion 块转换与分批写入；研发流水线（D1 前拒绝、自动建仓、Cursor 开工与完成、CI 通过后自动合并、CI 失败退回原 PR 修复、测试不通过退回并开新 PR、测试通过前不能登记部署、仓库归属校验、Cursor 无权限时失败、内部预览登记）。GitHub、Cursor、DeepSeek 在测试里由 `test/mock-services.ts` 假服务代替，不会真的调用。
 
 ## 配置
 
@@ -131,7 +149,7 @@ npm run check       # 类型检查 + 测试 + wrangler deploy --dry-run（只打
 | GET | `/api/health` | 运行模式，以及 Notion、DeepSeek、Cursor、GitHub 是否已配置（只给是否，不给值） |
 | GET | `/api/projects` | 项目列表 |
 | POST | `/api/projects` | 提交想法 `{name, idea, slug?}` |
-| GET | `/api/projects/:slug` | 项目状态、交接物、决定、审计、门禁状态 |
+| GET | `/api/projects/:slug` | 项目状态、交接物、决定、审计、门禁状态，以及 Main / Planner / 各 worker 的分工与当前动作 |
 | GET | `/api/projects/:slug/export` | 按工作副本目录结构导出全部 Markdown，可复制到资料库 `docs/company/projects/<slug>/` |
 | POST | `/api/projects/:slug/decisions` | CEO 决定 `{id, outcome, note, limit?, confirm: slug}` |
 | POST | `/api/projects/:slug/regenerate` | 重做某阶段交接物 `{stage, keys?}`，同样受门禁约束 |
@@ -142,12 +160,15 @@ npm run check       # 类型检查 + 测试 + wrangler deploy --dry-run（只打
 
 ```text
 src/index.ts              Worker 入口：鉴权、REST 接口、静态控制台
-src/agents/project.ts     ProjectAgent：一个想法一个实例；协调者派工、岗位生成、决定、对外动作门禁
+src/agents/project.ts     ProjectAgent：一个想法一个实例；Main 对接 CEO，Planner 派工，worker 执行
 src/agents/company.ts     CompanyAgent：slug 登记处
+src/harness/registry.ts   worker 注册表：提示词、工具、职责；新增角色从这里加
+src/harness/planner.ts    按进展决定下一步 worker，并生成控制台分工视图
+src/harness/main.ts       Main 给 CEO 的进展汇报
 src/domain/gates.ts       阶段门禁与 CEO 决定规则（纯函数，单测覆盖）
-src/domain/catalog.ts     八个岗位与 18 份交接物的定义、依赖与写作要求
+src/domain/catalog.ts     交接物定义、依赖与写作要求
 src/domain/render.ts      README / STATUS / CEO 决定记录的渲染
-src/llm.ts                Workers AI 调用、DeepSeek 备用、提示词、模板回退
+src/llm.ts                Workers AI 调用、DeepSeek 备用、按 worker 提示词生成、模板回退
 src/engineering.ts        GitHub 建仓、Cursor Cloud Agents 调用、研发任务书
 src/notion.ts             可选 Notion 同步
 templates/                交接物模板原文；改完执行 npm run templates 重新生成 src/templates.generated.ts
