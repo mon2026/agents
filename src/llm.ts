@@ -1,4 +1,5 @@
 import { ROLES, type HandoffDef } from "./domain/catalog";
+import type { HandoffSource } from "./domain/types";
 import { TEMPLATES } from "./templates.generated";
 
 export interface GenerationContext {
@@ -12,11 +13,15 @@ export interface GenerationContext {
 
 export interface Generated {
   content: string;
-  source: "workers-ai" | "template";
+  source: HandoffSource;
+  /** 实际使用的模型；模板占位稿为 null。 */
+  model: string | null;
   warning?: string;
 }
 
 export const DEFAULT_MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
+export const DEFAULT_DEEPSEEK_MODEL = "deepseek-chat";
+const DEEPSEEK_URL = "https://api.deepseek.com/chat/completions";
 const MAX_CONTEXT_CHARS_PER_DOC = 2500;
 
 export function fillTemplate(def: HandoffDef, ctx: GenerationContext): string {
@@ -61,7 +66,7 @@ function templateDraft(def: HandoffDef, ctx: GenerationContext, reason: string):
     "",
     "---",
     "",
-    `> 模板占位稿：${reason}。请配置 Workers AI 后重新生成，或由「${ROLES[def.role].title}」人工补全。`,
+    `> 模板占位稿：${reason}。请检查 Workers AI 或 DeepSeek 后重新生成，或由「${ROLES[def.role].title}」人工补全。`,
     ">",
     `> CEO 想法原文：${ctx.idea.replace(/\n/g, " ")}`,
   ].join("\n");
@@ -91,32 +96,71 @@ export interface LlmEnv {
   AI?: Ai;
   LLM_MODE?: string;
   AI_MODEL?: string;
+  DEEPSEEK_KEY?: string;
+  DEEPSEEK_MODEL?: string;
 }
 
-export async function generateHandoff(env: LlmEnv, def: HandoffDef, ctx: GenerationContext): Promise<Generated> {
-  if (env.LLM_MODE === "template" || !env.AI) {
-    return { content: templateDraft(def, ctx, "当前为模板模式（LLM_MODE=template）"), source: "template" };
+type Messages = { role: "system" | "user"; content: string }[];
+
+async function runWorkersAi(ai: Ai, model: string, messages: Messages): Promise<string> {
+  const result = await ai.run(model as keyof AiModels, { messages, max_tokens: 2048, temperature: 0.4 } as never);
+  const text = cleanOutput(extractText(result));
+  if (!text) throw new Error("模型返回为空");
+  return text;
+}
+
+async function runDeepSeek(key: string, model: string, messages: Messages, fetcher: typeof fetch): Promise<string> {
+  const res = await fetcher(DEEPSEEK_URL, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ model, messages, max_tokens: 2048, temperature: 0.4, stream: false }),
+  });
+  if (!res.ok) throw new Error(`DeepSeek HTTP ${res.status}：${(await res.text().catch(() => "")).slice(0, 200)}`);
+  const text = cleanOutput(extractText(await res.json()));
+  if (!text) throw new Error("DeepSeek 返回为空");
+  return text;
+}
+
+const short = (err: unknown) => (err instanceof Error ? err.message : String(err)).slice(0, 200);
+
+/** 先用 Workers AI；额度用完或调用失败时改用 DeepSeek；都不可用时回退为模板占位稿，流程不中断。 */
+export async function generateHandoff(
+  env: LlmEnv,
+  def: HandoffDef,
+  ctx: GenerationContext,
+  fetcher: typeof fetch = fetch,
+): Promise<Generated> {
+  if (env.LLM_MODE === "template") {
+    return { content: templateDraft(def, ctx, "当前为模板模式（LLM_MODE=template）"), source: "template", model: null };
   }
   const { system, user } = buildPrompt(def, ctx);
-  const model = env.AI_MODEL || DEFAULT_MODEL;
-  try {
-    const result = await env.AI.run(model as keyof AiModels, {
-      messages: [
-        { role: "system", content: system },
-        { role: "user", content: user },
-      ],
-      max_tokens: 2048,
-      temperature: 0.4,
-    } as never);
-    const text = cleanOutput(extractText(result));
-    if (!text) throw new Error("模型返回为空");
-    return { content: text, source: "workers-ai" };
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    return {
-      content: templateDraft(def, ctx, `Workers AI 调用失败（${msg.slice(0, 200)}）`),
-      source: "template",
-      warning: msg,
-    };
+  const messages: Messages = [
+    { role: "system", content: system },
+    { role: "user", content: user },
+  ];
+  const failures: string[] = [];
+
+  if (env.AI) {
+    const model = env.AI_MODEL || DEFAULT_MODEL;
+    try {
+      return { content: await runWorkersAi(env.AI, model, messages), source: "workers-ai", model };
+    } catch (err) {
+      failures.push(`Workers AI 调用失败（${short(err)}）`);
+    }
+  } else {
+    failures.push("没有 Workers AI 绑定");
   }
+
+  if (env.DEEPSEEK_KEY) {
+    const model = env.DEEPSEEK_MODEL || DEFAULT_DEEPSEEK_MODEL;
+    try {
+      const content = await runDeepSeek(env.DEEPSEEK_KEY, model, messages, fetcher);
+      return { content, source: "deepseek", model, warning: `${failures.join("；")}，已改用 DeepSeek` };
+    } catch (err) {
+      failures.push(`DeepSeek 调用失败（${short(err)}）`);
+    }
+  }
+
+  const reason = failures.join("；");
+  return { content: templateDraft(def, ctx, reason), source: "template", model: null, warning: reason };
 }

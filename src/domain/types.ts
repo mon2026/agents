@@ -64,13 +64,17 @@ export const EXTERNAL_ACTION_TITLES: Record<ExternalActionKind, string> = {
 
 export type JobStatus = "idle" | "running" | "error";
 
+export type HandoffSource = "workers-ai" | "deepseek" | "template";
+
 export interface Handoff {
   key: string;
   role: RoleId;
   title: string;
   path: string;
   content: string;
-  source: "workers-ai" | "template";
+  source: HandoffSource;
+  /** 实际使用的模型名；模板占位稿为 null。 */
+  model: string | null;
   updatedAt: string;
   notionPageId?: string | null;
 }
@@ -96,6 +100,58 @@ export interface ProjectState {
   testVerdict: "未测试" | "通过" | "不通过";
   notionPageId: string | null;
 }
+
+/**
+ * 研发流水线（CEO 批准开发后）：建本项目独立 GitHub 仓库 → Cursor Cloud Agent 写代码并开 PR →
+ * 运维部署到本项目独立 Worker 的内部预览并登记地址。公开上线仍走 D2。
+ */
+export type EngineeringStatus =
+  | "not-started"
+  | "waiting-config"
+  | "creating-repo"
+  | "coding"
+  | "committed"
+  | "failed";
+
+export interface EngineeringState {
+  status: EngineeringStatus;
+  /** 等待配置或失败的原因；不含任何密钥。 */
+  reason: string | null;
+  repoUrl: string | null;
+  repoSource: "github-token" | "ceo-provided" | null;
+  cursorAgentId: string | null;
+  cursorAgentUrl: string | null;
+  cursorRunId: string | null;
+  runStatus: string | null;
+  branch: string | null;
+  prUrl: string | null;
+  summary: string | null;
+  polls: number;
+  /** 内部预览部署地址（非公开上线）。 */
+  deployUrl: string | null;
+  deployNote: string | null;
+  deployedAt: string | null;
+  updatedAt: string | null;
+}
+
+export const EMPTY_ENGINEERING: EngineeringState = {
+  status: "not-started",
+  reason: null,
+  repoUrl: null,
+  repoSource: null,
+  cursorAgentId: null,
+  cursorAgentUrl: null,
+  cursorRunId: null,
+  runStatus: null,
+  branch: null,
+  prUrl: null,
+  summary: null,
+  polls: 0,
+  deployUrl: null,
+  deployNote: null,
+  deployedAt: null,
+  updatedAt: null,
+};
 
 export interface ProjectSummary {
   slug: string;

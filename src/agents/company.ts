@@ -13,6 +13,20 @@ export class CompanyAgent extends Agent<Env> {
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     )`;
+    this.sql`CREATE TABLE IF NOT EXISTS repos (url TEXT PRIMARY KEY, slug TEXT NOT NULL)`;
+  }
+
+  /** 一个产品仓库只属于一个项目；同一项目重复认领返回 true。 */
+  claimRepo(slug: string, url: string): boolean {
+    const key = url.toLowerCase();
+    const owner = this.sql<{ slug: string }>`SELECT slug FROM repos WHERE url = ${key}`;
+    if (owner.length) return owner[0].slug === slug;
+    this.sql`INSERT INTO repos (url, slug) VALUES (${key}, ${slug})`;
+    return true;
+  }
+
+  releaseRepo(slug: string, url: string): void {
+    this.sql`DELETE FROM repos WHERE url = ${url.toLowerCase()} AND slug = ${slug}`;
   }
 
   validateStateChange(): void {

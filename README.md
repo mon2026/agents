@@ -7,7 +7,7 @@ intake → feasibility →（CEO 决定 D1）→ build → ceo-external →（CE
                           └ 不做 / D5 停止 → stopped
 ```
 
-运行在 Cloudflare Workers 上，用 [Cloudflare Agents SDK](https://developers.cloudflare.com/agents/)（`agents` 包）实现，模型用 Workers AI，不需要任何外部模型 API key。
+运行在 Cloudflare Workers 上，用 [Cloudflare Agents SDK](https://developers.cloudflare.com/agents/)（`agents` 包）实现。各岗位写交接文档先用 Workers AI，Workers AI 额度用完或调用失败时改用 DeepSeek（可选）；CEO 批准开发后，研发用 Cursor Cloud Agents 在本项目独立 GitHub 仓库里写代码。
 
 需求来源：Project 资料库中的《通用公司框架》《想法启动流程》《虚拟软件公司落地说明》与 `docs/company/templates/`（模板已复制到本仓库 `templates/`）。
 
@@ -23,8 +23,23 @@ intake → feasibility →（CEO 决定 D1）→ build → ceo-external →（CE
 
 - 协调者逻辑在每个项目的 Agent 里：登记项目、按阶段派工、收交接物、在门禁处停住、写审计记录。
 - 每份交接物页眉都写本项目的 slug 和名称，并标「草稿，未经 CEO 批准不得对外使用」。
-- 研发第一期只出研发计划与交付说明草稿，不建产品仓库、不写产品代码。
-- 测试结论固定为「未测试（尚无可运行版本）」，所以 D2「公开上线」在第一期无法被批准，这是有意的。
+- 每份交接物在页眉和控制台里都标明实际用的模型（Workers AI、DeepSeek 备用或模板占位）。
+- 测试结论目前固定为「未测试」，所以 D2「公开上线」还无法被批准，这是有意的；记录实测结论的入口留到下一期。
+
+### 研发流水线（D1=做 之后）
+
+```text
+build 阶段草稿齐（含需求与验收、研发计划）
+  → 建本项目独立 GitHub 仓库（私有，带 README；用 GITHUB_TOKEN，或 CEO 先建好再在控制台填地址）
+  → Cursor Cloud Agent 按需求写最小可用代码，在新分支提交并开 PR（用 CURSOR_API_KEY）
+  → 运维把代码部署到本项目自己的 Worker 内部预览（workers.dev + ACCESS_TOKEN 内部口令），在控制台登记地址
+  → 公开上线：仍须测试通过 + CEO 批准 D2
+```
+
+- build 阶段草稿全部完成后自动启动一次；配置不全时停在「等待配置」并写明缺什么，CEO 补好后在控制台「启动研发」重试。
+- 产品代码永远不写进公司系统仓库 `mon2026/agents`；一个仓库只能属于一个项目；同名仓库已存在时不抢用。
+- Cursor 的进度每 2 分钟同步一次（最多约 6 小时），控制台显示 Cursor agent 链接、分支和 PR。
+- 系统本身不部署产品，也不公开上线；内部预览登记不等于公开上线。启动研发和登记部署都要手动输入 slug 确认。
 
 ### 项目隔离
 
@@ -63,7 +78,7 @@ npm run dev                       # 离线模式：http://localhost:8787
 
 `npm run dev` 使用 `wrangler.jsonc` 里的 `offline` 环境（没有 AI 绑定）。启动时 wrangler 会提示 `"ai" exists at the top level, but not on "env.offline"`，这是有意的，可以忽略。
 
-Workers AI 调用失败（未登录、额度用完、模型不可用）时，该份交接物自动回退为模板占位稿，并在审计记录里写明原因，流程不中断。换模型改 `wrangler.jsonc` 的 `AI_MODEL`。
+Workers AI 调用失败（未登录、额度用完、模型不可用）时，如果配置了 `DEEPSEEK_KEY`，该份交接物改用 DeepSeek 生成；DeepSeek 也失败或没配置时回退为模板占位稿。每次的实际模型和失败原因都写进审计记录，流程不中断。换模型改 `wrangler.jsonc` 的 `AI_MODEL`，DeepSeek 模型可用变量 `DEEPSEEK_MODEL` 覆盖（默认 `deepseek-chat`）。
 
 ## 测试
 
@@ -73,7 +88,7 @@ npm run typecheck
 npm run check       # 类型检查 + 测试 + wrangler deploy --dry-run（只打包，不上传）
 ```
 
-测试覆盖：门禁规则、阶段推进、决定校验；鉴权；从提交想法到 D1 门禁的完整链路；D1 批准后 build 阶段 13 份草稿全部生成；未批准时对外动作被拒、批准后只登记不执行；项目之间互不影响；改方向后重做可行性；Workers AI 返回解析与失败回退；Notion 块转换与分批写入。
+测试覆盖：门禁规则、阶段推进、决定校验；鉴权；从提交想法到 D1 门禁的完整链路；D1 批准后 build 阶段 13 份草稿全部生成；未批准时对外动作被拒、批准后只登记不执行；项目之间互不影响；改方向后重做可行性；Workers AI 返回解析、DeepSeek 备用与模板回退；Notion 块转换与分批写入；研发流水线（D1 前拒绝、自动建仓、Cursor 开工与完成、仓库归属校验、Cursor 无权限时失败、内部预览登记）。GitHub、Cursor、DeepSeek 在测试里由 `test/mock-services.ts` 假服务代替，不会真的调用。
 
 ## 配置
 
@@ -83,6 +98,12 @@ npm run check       # 类型检查 + 测试 + wrangler deploy --dry-run（只打
 | `LLM_MODE` | 变量 | `workers-ai`（默认）或 `template` |
 | `AI_MODEL` | 变量 | Workers AI 模型 ID |
 | `NOTION_TOKEN` | 密钥，可选 | Notion 内部集成令牌。不配置就不同步 |
+| `DEEPSEEK_KEY` | 密钥，可选 | Workers AI 不可用时写交接物的备用模型 |
+| `CURSOR_API_KEY` | 密钥，可选 | 研发写代码用的 Cursor API key（需要 Cloud Agents 权限） |
+| `GITHUB_TOKEN` | 密钥，可选 | 在 `GITHUB_OWNER` 名下建仓的令牌（fine-grained PAT 需 Administration 写、Contents 写）。不配置时由 CEO 建好仓库后在控制台填地址 |
+| `GITHUB_OWNER` | 变量 | 产品仓库所在 GitHub 账号，默认 `mon2026` |
+| `COMPANY_REPO` | 变量 | 公司系统仓库，产品代码禁止写入，默认 `mon2026/agents` |
+| `CURSOR_MODEL`、`DEEPSEEK_MODEL` | 变量，可选 | 覆盖默认模型 |
 | `NOTION_PARENT_PAGE_ID` | 变量 | Notion「虚拟软件公司」总页 ID，默认已填 `43b5ada3efdd817d8954f6332238820e` |
 
 不要把任何密钥写进仓库。`.dev.vars` 已被 `.gitignore` 忽略。
@@ -100,7 +121,7 @@ npm run check       # 类型检查 + 测试 + wrangler deploy --dry-run（只打
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| GET | `/api/health` | 运行模式、Notion 是否启用 |
+| GET | `/api/health` | 运行模式，以及 Notion、DeepSeek、Cursor、GitHub 是否已配置（只给是否，不给值） |
 | GET | `/api/projects` | 项目列表 |
 | POST | `/api/projects` | 提交想法 `{name, idea, slug?}` |
 | GET | `/api/projects/:slug` | 项目状态、交接物、决定、审计、门禁状态 |
@@ -108,6 +129,7 @@ npm run check       # 类型检查 + 测试 + wrangler deploy --dry-run（只打
 | POST | `/api/projects/:slug/decisions` | CEO 决定 `{id, outcome, note, limit?, confirm: slug}` |
 | POST | `/api/projects/:slug/regenerate` | 重做某阶段交接物 `{stage, keys?}`，同样受门禁约束 |
 | POST | `/api/projects/:slug/actions` | 请求对外动作 `{kind: public_deploy \| ad_spend \| external_quote}`；未批准返回 403，批准也只登记 |
+| POST | `/api/projects/:slug/engineering` | 研发流水线：`{op: "start", confirm, repoUrl?, repoName?}` 启动或重试；`{op: "refresh"}` 立即同步 Cursor 进度；`{op: "record-deploy", confirm, url, note?}` 登记内部预览地址 |
 
 ## 代码结构
 
@@ -118,7 +140,8 @@ src/agents/company.ts     CompanyAgent：slug 登记处
 src/domain/gates.ts       阶段门禁与 CEO 决定规则（纯函数，单测覆盖）
 src/domain/catalog.ts     八个岗位与 18 份交接物的定义、依赖与写作要求
 src/domain/render.ts      README / STATUS / CEO 决定记录的渲染
-src/llm.ts                Workers AI 调用、提示词、模板回退
+src/llm.ts                Workers AI 调用、DeepSeek 备用、提示词、模板回退
+src/engineering.ts        GitHub 建仓、Cursor Cloud Agents 调用、研发任务书
 src/notion.ts             可选 Notion 同步
 templates/                交接物模板原文；改完执行 npm run templates 重新生成 src/templates.generated.ts
 public/                   CEO 控制台（原生 HTML/JS）
@@ -137,9 +160,9 @@ test/                     测试
 
 回滚：`npx wrangler rollback` 回到上一版本代码；Durable Object 里的数据不随代码回滚。
 
-## 第一期不做什么
+## 目前不做什么
 
-- 不为每个想法建 GitHub 产品仓库、不写产品代码、不做 Cloudflare 产品部署。
+- 系统不自动部署产品，也不公开上线；产品部署由运维手动执行后登记。
 - 竞品调研和监控不联网，只基于模型知识，所有竞品信息标「待核实」，需要人工按公开来源核对。
 - 不自动定时生成周报（避免无人值守地消耗模型额度）；周报在 build 阶段生成一份，可手动重做。
 - 不接入支付、广告平台、邮箱，不对外发送任何内容。

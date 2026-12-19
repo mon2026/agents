@@ -69,6 +69,29 @@
       </form>
     </div>
 
+    <div class="card" data-f="engineering-card">
+      <div class="title-row">
+        <h2>研发流水线（Cursor）</h2>
+        <button type="button" class="secondary" data-f="eng-refresh">立即同步进度</button>
+      </div>
+      <p class="muted">CEO 批准开发后：建本项目独立 GitHub 仓库 → Cursor 研发 agent 写最小可用代码并开 PR → 运维部署到本项目独立 Worker 的内部预览并登记地址。公开上线仍须 D2 批准且测试通过。</p>
+      <p class="job" data-f="eng-status"></p>
+      <ul class="facts" data-f="eng-facts"></ul>
+      <form data-f="eng-start" class="decision-form">
+        <label>已建好的仓库地址（可选）<input name="repoUrl" maxlength="200" placeholder="https://github.com/mon2026/仓库名" /></label>
+        <label>新仓库名（可选，默认 slug）<input name="repoName" maxlength="100" /></label>
+        <label>输入 slug 确认<input name="confirm" required autocomplete="off" /></label>
+        <button type="submit">启动研发（会调用 Cursor，产生费用）</button>
+      </form>
+      <form data-f="eng-deploy" class="decision-form">
+        <label>内部预览地址<input name="url" type="url" maxlength="300" required placeholder="https://slug.账号.workers.dev" /></label>
+        <label>说明<input name="note" maxlength="300" /></label>
+        <label>输入 slug 确认<input name="confirm" required autocomplete="off" /></label>
+        <button type="submit">登记内部预览部署</button>
+      </form>
+      <p class="error" data-f="eng-error"></p>
+    </div>
+
     <div class="card">
       <h2>对外动作门禁</h2>
       <p class="muted">系统永远不会自动执行这些动作。即使获批，也只登记执行请求，由你在真实账号中手动操作。</p>

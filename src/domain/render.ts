@@ -1,6 +1,32 @@
 import { HANDOFFS, ROLES } from "./catalog";
 import { latestDecisions, pendingCeoDecisions } from "./gates";
-import { DECISION_TITLES, type Decision, type DecisionId, type Handoff, type ProjectState } from "./types";
+import {
+  DECISION_TITLES,
+  EMPTY_ENGINEERING,
+  type Decision,
+  type DecisionId,
+  type EngineeringState,
+  type Handoff,
+  type ProjectState,
+} from "./types";
+
+const ENGINEERING_LABEL: Record<EngineeringState["status"], string> = {
+  "not-started": "未开始",
+  "waiting-config": "等待配置",
+  "creating-repo": "建仓中",
+  coding: "Cursor 研发中",
+  committed: "已提交代码",
+  failed: "失败",
+};
+
+function repoLine(e: EngineeringState): string {
+  if (!e.repoUrl) return "GitHub 待建（CEO 批准开发后由研发流水线建立）";
+  return `GitHub ${e.repoUrl}${e.prUrl ? `，代码 PR ${e.prUrl}` : ""}`;
+}
+
+function deployLine(e: EngineeringState): string {
+  return e.deployUrl ? `内部预览 ${e.deployUrl}（非公开上线）` : "Cloudflare 待部署";
+}
 
 export function shanghaiDate(d = new Date()): string {
   return new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Shanghai" }).format(d);
@@ -14,7 +40,7 @@ export function shanghaiDateTime(d: Date): string {
   }).format(d)}（北京时间）`;
 }
 
-export function renderReadme(p: ProjectState): string {
+export function renderReadme(p: ProjectState, e: EngineeringState = EMPTY_ENGINEERING): string {
   return `# ${p.name}
 
 - slug：\`${p.slug}\`
@@ -22,8 +48,8 @@ export function renderReadme(p: ProjectState): string {
 - 启动日期：${shanghaiDate(new Date(p.createdAt))}
 - 当前阶段：\`${p.stage}\`
 - 正式文档：Notion 页面 ${p.notionPageId ? `\`${p.notionPageId}\`` : "待建（配置 NOTION_TOKEN 后自动建立）"}
-- 代码仓库：GitHub 待建（CEO 批准开发并批准建仓后填写）
-- 部署项目：Cloudflare 待建（公开部署须 CEO 批准 D2）
+- 代码仓库：${repoLine(e)}
+- 部署项目：${deployLine(e)}；公开上线须 CEO 批准 D2
 
 ## CEO 想法原文
 
@@ -37,7 +63,12 @@ ${p.idea}
 `;
 }
 
-export function renderStatus(p: ProjectState, present: ReadonlySet<string>, history: Decision[]): string {
+export function renderStatus(
+  p: ProjectState,
+  present: ReadonlySet<string>,
+  history: Decision[],
+  e: EngineeringState = EMPTY_ENGINEERING,
+): string {
   const latest = latestDecisions(history);
   const has = (k: string) => present.has(k);
   const buildKeys = HANDOFFS.filter((h) => h.stage === "build" && !["requirements-acceptance", "engineering-delivery", "test-report", "weekly-report"].includes(h.key));
@@ -60,8 +91,9 @@ export function renderStatus(p: ProjectState, present: ReadonlySet<string>, hist
 - 当前阶段：\`${p.stage}\`
 - 更新日期：${shanghaiDate(new Date(p.updatedAt))}
 - Notion：${p.notionPageId ? "已同步" : "未同步"}
-- GitHub：未建仓
-- Cloudflare：未部署
+- GitHub：${e.repoUrl ?? "未建仓"}
+- 研发：${ENGINEERING_LABEL[e.status]}${e.reason ? `（${e.reason}）` : ""}
+- Cloudflare：${deployLine(e)}
 - 测试结论：${p.testVerdict}
 - 阻塞：${blocker}
 
@@ -74,7 +106,10 @@ ${box(has("watchlist") && has("baseline"), "监控名单和基线完成")}
 ${box(has("feasibility"), "可行性完成")}
 ${box(Boolean(latest.D1), "CEO 已决定做不做")}
 ${box(has("requirements-acceptance"), "需求与验收完成")}
-${box(has("engineering-delivery"), "研发计划与交付说明草稿完成（本期不建仓、不写产品代码）")}
+${box(has("engineering-delivery"), "研发计划与交付说明草稿完成")}
+${box(Boolean(e.repoUrl), "本项目独立 GitHub 仓库已建立")}
+${box(e.status === "committed", "Cursor 研发已提交最小可用代码（PR）")}
+${box(Boolean(e.deployUrl), "已部署到本项目独立 Worker 的内部预览")}
 ${box(p.testVerdict !== "未测试", "测试报告给出结论")}
 ${box(buildKeys.every((h) => has(h.key)), "运维、投放、销售准备材料完成")}
 ${box(has("weekly-report"), "至少一份竞品周报完成")}
@@ -115,7 +150,13 @@ ${historyLines}
 `;
 }
 
-export function banner(p: Pick<ProjectState, "slug" | "name">, h: Pick<Handoff, "role" | "source">): string {
-  const how = h.source === "workers-ai" ? "Workers AI 生成" : "模板占位";
+export const SOURCE_LABEL: Record<Handoff["source"], string> = {
+  "workers-ai": "Workers AI",
+  deepseek: "DeepSeek（Workers AI 不可用时的备用）",
+  template: "模板占位",
+};
+
+export function banner(p: Pick<ProjectState, "slug" | "name">, h: Pick<Handoff, "role" | "source" | "model">): string {
+  const how = h.source === "template" ? SOURCE_LABEL.template : `${SOURCE_LABEL[h.source]} 生成${h.model ? `，模型 ${h.model}` : ""}`;
   return `> 项目：${p.name}（\`${p.slug}\`）｜岗位：${ROLES[h.role].title}｜${how}｜状态：草稿，未经 CEO 批准不得对外使用\n\n`;
 }
