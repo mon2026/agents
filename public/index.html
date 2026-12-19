@@ -81,7 +81,7 @@
         <h2>研发流水线（Cursor）</h2>
         <button type="button" class="secondary" data-f="eng-refresh">立即同步进度</button>
       </div>
-      <p class="muted">CEO 批准开发后：建本项目独立 GitHub 仓库 → Cursor 研发 agent 写最小可用代码并开 PR → CI 通过后研发侧自动合并（不需 CEO 批准）→ 测试岗按验收标准实测，不通过退回研发 → 通过后运维部署到本项目独立 Worker 的内部预览并登记地址。公开上线仍须 D2 批准。</p>
+      <p class="muted">CEO 批准开发后：建本项目独立 GitHub 仓库 → Cursor 研发 agent 写最小可用代码并开 PR → CI 通过后研发侧自动合并（不需 CEO 批准）→ 测试岗按验收标准实测，不通过退回研发 → 通过后运维部署到本项目独立 Worker 的内部预览并登记地址。公开上线须测试通过且 CEO 批准 D2，批准后系统会真正部署。</p>
       <p class="job" data-f="eng-status"></p>
       <ul class="facts" data-f="eng-facts"></ul>
       <form data-f="eng-start" class="decision-form">
@@ -107,9 +107,10 @@
 
     <div class="card">
       <h2>对外动作门禁</h2>
-      <p class="muted">系统永远不会自动执行这些动作。即使获批，也只登记执行请求，由你在真实账号中手动操作。</p>
+      <p class="muted">CEO 批准后，系统会真正执行对应动作：D2 公开部署到本项目 Worker，D3 在预算内投放，D4 在价格边界内对外报价。未批准不能执行。缺账号或接口时会明确失败，并写回项目记录。</p>
       <div class="actions" data-f="actions"></div>
       <p class="muted" data-f="action-msg"></p>
+      <ul class="facts" data-f="executions"></ul>
     </div>
 
     <div class="card">

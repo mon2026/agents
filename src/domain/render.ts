@@ -27,6 +27,7 @@ function repoLine(e: EngineeringState): string {
 }
 
 function deployLine(e: EngineeringState): string {
+  if (e.publicUrl) return `公开上线 ${e.publicUrl}`;
   return e.deployUrl ? `内部预览 ${e.deployUrl}（非公开上线）` : "Cloudflare 待部署";
 }
 
@@ -113,10 +114,34 @@ ${box(Boolean(e.repoUrl), "本项目独立 GitHub 仓库已建立")}
 ${box(Boolean(e.mergedPrUrl), "Cursor 研发的 PR 已在 CI 通过后合并")}
 ${box(e.status === "test-passed", "测试岗实测通过")}
 ${box(Boolean(e.deployUrl), "已部署到本项目独立 Worker 的内部预览")}
+${box(Boolean(e.publicUrl), "D2 批准后已公开部署到本项目独立 Worker")}
 ${box(p.testVerdict !== "未测试", "测试报告给出结论")}
 ${box(buildKeys.every((h) => has(h.key)), "运维、投放、销售、市场准备材料完成")}
 ${box(has("weekly-report"), "至少一份竞品周报完成")}
 ${box(Boolean(latest.D2 && latest.D3 && latest.D4), "CEO 已分别决定公开上线、花钱投放、对外报价收款")}
+`;
+}
+
+export function renderExecutions(
+  p: ProjectState,
+  executions: { kind: string; status: string; executed: boolean; message: string; url: string | null; at: string | null }[],
+): string {
+  const rows = executions.length
+    ? executions
+        .map(
+          (e) =>
+            `- ${e.kind}：${e.status}；${e.executed ? "已实际执行" : "未执行"}；${e.message}${e.url ? `；${e.url}` : ""}${e.at ? `；${e.at}` : ""}`,
+        )
+        .join("\n")
+    : "- 暂无";
+  return `# 对外动作执行记录
+
+- slug：\`${p.slug}\`
+- 想法名称：${p.name}
+
+CEO 批准后系统会真正执行对应动作。缺账号或接口时记为失败，不会假装已执行。
+
+${rows}
 `;
 }
 

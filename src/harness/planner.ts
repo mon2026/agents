@@ -99,6 +99,16 @@ export function planNext(input: PlannerInput): Plan {
     };
   }
 
+  if (isApproved(input.decisions, "D2") && input.testVerdict === "通过" && !input.engineering.publicUrl) {
+    return { kind: "track", workerId: "ops", activity: "D2 已批准，运维正在把本项目公开部署到独立 Worker" };
+  }
+  if (isApproved(input.decisions, "D3")) {
+    return { kind: "track", workerId: "growth", activity: "D3 已批准，投放在预算内执行或等待补齐广告账户" };
+  }
+  if (isApproved(input.decisions, "D4")) {
+    return { kind: "track", workerId: "sales", activity: "D4 已批准，销售在价格边界内对外报价或等待补齐收款/发信通道" };
+  }
+
   if (eng.status === "waiting-config" || eng.status === "failed") {
     return { kind: "idle", report: eng.reason || "研发停住，等待配置或人工处理。" };
   }

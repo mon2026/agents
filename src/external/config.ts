@@ -1,0 +1,63 @@
+export interface ExternalEnv {
+  GITHUB_TOKEN?: string;
+  GITHUB_OWNER?: string;
+  COMPANY_REPO?: string;
+  CLOUDFLARE_API_TOKEN?: string;
+  CLOUDFLARE_ACCOUNT_ID?: string;
+  ADS_API_URL?: string;
+  ADS_API_TOKEN?: string;
+  ADS_ACCOUNT_ID?: string;
+  RESEND_API_KEY?: string;
+  QUOTE_FROM_EMAIL?: string;
+  EMAIL_API_URL?: string;
+  EMAIL_API_TOKEN?: string;
+  QUOTE_RECIPIENT?: string;
+  STRIPE_SECRET_KEY?: string;
+  PAYMENT_API_URL?: string;
+  PAYMENT_API_TOKEN?: string;
+}
+
+export const COMPANY_WORKER_NAME = "virtual-software-company";
+
+export function deployMissing(env: ExternalEnv): string[] {
+  const missing: string[] = [];
+  if (!env.GITHUB_TOKEN) missing.push("GITHUB_TOKEN（读取产品仓库并触发部署工作流）");
+  if (!env.CLOUDFLARE_API_TOKEN) missing.push("CLOUDFLARE_API_TOKEN（部署本项目 Cloudflare Worker）");
+  if (!env.CLOUDFLARE_ACCOUNT_ID) missing.push("CLOUDFLARE_ACCOUNT_ID");
+  return missing;
+}
+
+export function adsMissing(env: ExternalEnv): string[] {
+  const missing: string[] = [];
+  if (!env.ADS_API_URL) missing.push("ADS_API_URL（广告投放接口）");
+  if (!env.ADS_API_TOKEN) missing.push("ADS_API_TOKEN");
+  if (!env.ADS_ACCOUNT_ID) missing.push("ADS_ACCOUNT_ID（广告账户）");
+  return missing;
+}
+
+export function emailConfigured(env: ExternalEnv): boolean {
+  return Boolean((env.RESEND_API_KEY && env.QUOTE_FROM_EMAIL) || (env.EMAIL_API_URL && env.EMAIL_API_TOKEN));
+}
+
+export function paymentConfigured(env: ExternalEnv): boolean {
+  return Boolean(env.STRIPE_SECRET_KEY || (env.PAYMENT_API_URL && env.PAYMENT_API_TOKEN));
+}
+
+export function quoteMissing(env: ExternalEnv): string[] {
+  const missing: string[] = [];
+  if (!emailConfigured(env)) {
+    missing.push("发信通道（RESEND_API_KEY 与 QUOTE_FROM_EMAIL，或 EMAIL_API_URL 与 EMAIL_API_TOKEN）");
+  }
+  if (!paymentConfigured(env)) {
+    missing.push("收款通道（STRIPE_SECRET_KEY，或 PAYMENT_API_URL 与 PAYMENT_API_TOKEN）");
+  }
+  return missing;
+}
+
+export function channelStatus(env: ExternalEnv) {
+  return {
+    cloudflareDeployConfigured: deployMissing(env).length === 0,
+    adsConfigured: adsMissing(env).length === 0,
+    quoteConfigured: quoteMissing(env).length === 0,
+  };
+}

@@ -8,7 +8,10 @@ export type WorkerTool =
   | "github"
   | "cursor"
   | "record-test"
-  | "record-deploy";
+  | "record-deploy"
+  | "public-deploy"
+  | "ad-spend"
+  | "external-quote";
 
 export interface WorkerDef {
   id: string;
@@ -22,7 +25,7 @@ export interface WorkerDef {
 export const MAIN_AGENT = {
   id: "main",
   title: "Main",
-  duty: "只和 CEO 沟通：接收想法、汇报进展、在需要批准时停下来。不派工、不写交接物、不执行对外动作。",
+  duty: "只和 CEO 沟通：接收想法、汇报进展、在需要批准时停下来。不派工、不写交接物。对外动作由对应 worker 在 CEO 批准后执行。",
 } as const;
 
 export const PLANNER_AGENT = {
@@ -73,23 +76,23 @@ export const WORKERS: WorkerDef[] = [
   {
     id: "ops",
     title: "运维",
-    duty: "准备 Cloudflare 发布检查单、环境与回滚说明；测试通过后登记内部预览地址；未经 CEO 批准 D2 不公开上线。",
-    prompt: `你是虚拟软件公司的运维专家。内部预览不等于公开上线。公开部署必须等 CEO 批准 D2。${IRON}`,
-    tools: ["llm", "record-deploy"],
+    duty: "准备 Cloudflare 发布检查单、环境与回滚说明；测试通过后登记内部预览地址；CEO 批准 D2 后把本项目部署到独立 Worker 并公开。",
+    prompt: `你是虚拟软件公司的运维专家。内部预览不等于公开上线。公开部署必须等 CEO 批准 D2，且测试通过。批准后要真正部署，缺 Cloudflare 凭据时明确失败。${IRON}`,
+    tools: ["llm", "record-deploy", "public-deploy"],
   },
   {
     id: "growth",
     title: "推广投放",
-    duty: "写投放计划、素材草稿、预算申请和合格线索标准；未经 CEO 批准不花钱投放。",
-    prompt: `你是虚拟软件公司的投放专家。计划、素材和预算都是草稿，未批准不得花费。${IRON}`,
-    tools: ["llm"],
+    duty: "写投放计划、素材草稿、预算申请和合格线索标准；CEO 批准 D3 后在预算内真正投放。",
+    prompt: `你是虚拟软件公司的投放专家。未批准不得花费。批准后在预算内真正投放；没有广告账户或接口时明确失败，不得假装已投放。${IRON}`,
+    tools: ["llm", "ad-spend"],
   },
   {
     id: "sales",
     title: "销售",
-    duty: "写销售手册、演示脚本、报价草稿和线索表；未经 CEO 批准不对外报价收款。",
-    prompt: `你是虚拟软件公司的销售专家。报价只是内部草稿，不得编造客户，未批准不得对外报价收款。${IRON}`,
-    tools: ["llm"],
+    duty: "写销售手册、演示脚本、报价草稿和线索表；CEO 批准 D4 后在价格边界内真正对外报价。",
+    prompt: `你是虚拟软件公司的销售专家。不得编造客户。未批准不得对外报价收款。批准后在价格边界内真正报价；没有收款或发信通道时明确失败。${IRON}`,
+    tools: ["llm", "external-quote"],
   },
   {
     id: "marketing",

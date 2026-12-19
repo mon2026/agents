@@ -1,4 +1,6 @@
 import type { Handoff, ProjectState } from "./domain/types";
+import { base64ToBytes, bytesToBase64, utf8Bytes, utf8ToBase64 } from "./external/bytes";
+import { seal } from "./external/seal";
 
 type Fetcher = typeof fetch;
 
@@ -131,6 +133,75 @@ export class GitHubClient {
     });
     if (!res.ok) throw new ServiceError(`GitHub 合并 PR 失败（${res.status}）：${await errorDetail(res)}`, 502);
   }
+
+  async getRepo(owner: string, name: string): Promise<{ defaultBranch: string }> {
+    const res = await this.call("GET", `/repos/${owner}/${name}`);
+    if (!res.ok) throw new ServiceError(`GitHub 查询仓库失败（${res.status}）：${await errorDetail(res)}`, 502);
+    const repo = (await res.json()) as { default_branch?: string };
+    return { defaultBranch: repo.default_branch || "main" };
+  }
+
+  async getCommitSha(owner: string, name: string, ref: string): Promise<string> {
+    const res = await this.call("GET", `/repos/${owner}/${name}/commits/${encodeURIComponent(ref)}`);
+    if (!res.ok) throw new ServiceError(`GitHub 查询提交失败（${res.status}）：${await errorDetail(res)}`, 502);
+    const commit = (await res.json()) as { sha: string };
+    return commit.sha;
+  }
+
+  async getFile(owner: string, name: string, path: string): Promise<{ sha: string; content: string } | null> {
+    const res = await this.call("GET", `/repos/${owner}/${name}/contents/${path}`);
+    if (res.status === 404) return null;
+    if (!res.ok) throw new ServiceError(`GitHub 读取 ${path} 失败（${res.status}）：${await errorDetail(res)}`, 502);
+    const file = (await res.json()) as { sha: string; content?: string; encoding?: string };
+    const raw = (file.content ?? "").replace(/\n/g, "");
+    const content = file.encoding === "base64" ? atob(raw) : raw;
+    return { sha: file.sha, content };
+  }
+
+  async putFile(owner: string, name: string, path: string, content: string, message: string, sha?: string): Promise<void> {
+    const body: Record<string, string> = {
+      message,
+      content: utf8ToBase64(content),
+    };
+    if (sha) body.sha = sha;
+    const res = await this.call("PUT", `/repos/${owner}/${name}/contents/${path}`, body);
+    if (!res.ok) throw new ServiceError(`GitHub 写入 ${path} 失败（${res.status}）：${await errorDetail(res)}`, 502);
+  }
+
+  async putSecret(owner: string, name: string, secretName: string, secretValue: string): Promise<void> {
+    const keyRes = await this.call("GET", `/repos/${owner}/${name}/actions/secrets/public-key`);
+    if (!keyRes.ok) throw new ServiceError(`GitHub 读取 Actions 公钥失败（${keyRes.status}）：${await errorDetail(keyRes)}`, 502);
+    const { key, key_id } = (await keyRes.json()) as { key: string; key_id: string };
+    const encrypted = bytesToBase64(seal(utf8Bytes(secretValue), base64ToBytes(key)));
+    const res = await this.call("PUT", `/repos/${owner}/${name}/actions/secrets/${secretName}`, {
+      encrypted_value: encrypted,
+      key_id,
+    });
+    if (!res.ok) throw new ServiceError(`GitHub 写入 Actions 密钥 ${secretName} 失败（${res.status}）：${await errorDetail(res)}`, 502);
+  }
+
+  async dispatchWorkflow(owner: string, name: string, workflowFile: string, ref: string): Promise<void> {
+    const res = await this.call("POST", `/repos/${owner}/${name}/actions/workflows/${workflowFile}/dispatches`, { ref });
+    if (!res.ok) throw new ServiceError(`GitHub 触发部署工作流失败（${res.status}）：${await errorDetail(res)}`, 502);
+  }
+
+  async latestWorkflowRun(
+    owner: string,
+    name: string,
+    workflowFile: string,
+  ): Promise<{ id: number; status: string; conclusion: string | null; htmlUrl: string } | null> {
+    const res = await this.call(
+      "GET",
+      `/repos/${owner}/${name}/actions/workflows/${workflowFile}/runs?event=workflow_dispatch&per_page=1`,
+    );
+    if (res.status === 404) return null;
+    if (!res.ok) throw new ServiceError(`GitHub 查询部署工作流失败（${res.status}）：${await errorDetail(res)}`, 502);
+    const body = (await res.json()) as {
+      workflow_runs: { id: number; status: string; conclusion: string | null; html_url: string }[];
+    };
+    const run = body.workflow_runs[0];
+    return run ? { id: run.id, status: run.status, conclusion: run.conclusion, htmlUrl: run.html_url } : null;
+  }
 }
 
 export interface PullInfo {
@@ -244,7 +315,7 @@ export function buildEngineeringPrompt(project: Pick<ProjectState, "slug" | "nam
 1. Cloudflare Worker，TypeScript，用 wrangler 4。wrangler.jsonc 的 name 用 \`${project.slug}\`，compatibility_date 用今天或更早的日期，开启 nodejs_compat。
 2. 模型用 Workers AI 绑定（binding 名 AI），模型名放在 vars 的 AI_MODEL，默认 @cf/meta/llama-3.3-70b-instruct-fp8-fast。模型调用失败时给用户友好的中文提示，不要崩溃。
 3. 自带一个简单的中文网页（静态资源放 public/），能完成需求里的主路径；服务端接口放在 /api/ 下。
-4. 内部预览口令：所有 /api/ 接口要求请求带 ACCESS_TOKEN（Worker secret，比较时用常数时间比较）。没有配置 ACCESS_TOKEN 时一律拒绝，保证上线前只有内部人员能用。网页提供输入口令的地方，口令只存在 sessionStorage。
+4. 内部预览口令：所有 /api/ 接口要求请求带 ACCESS_TOKEN（Worker secret，比较时用常数时间比较）。没有配置 ACCESS_TOKEN 时一律拒绝，保证上线前只有内部人员能用。网页提供输入口令的地方，口令只存在 sessionStorage。当环境变量 PUBLIC_ACCESS 为 true 时，视为已公开上线，不再要求 ACCESS_TOKEN。
 5. wrangler.jsonc 里 workers_dev 设为 true、preview_urls 设为 false；这只用于内部预览，公开上线要等 CEO 批准。
 6. 写 vitest 测试（@cloudflare/vitest-plugin 或纯单元测试均可），覆盖需求里的验收编号，测试里不要真的调用 Workers AI。package.json 提供 npm test、npm run typecheck。
 7. README.md 用中文写：这是什么、本地运行、测试、如何部署到内部预览（npx wrangler deploy，以及 npx wrangler secret put ACCESS_TOKEN）、哪些事必须等 CEO 批准。

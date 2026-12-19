@@ -12,7 +12,7 @@ import {
   type DecisionInput,
   type ExternalActionCheck,
 } from "../domain/gates";
-import { banner, renderDecisions, renderReadme, renderStatus, shanghaiDate } from "../domain/render";
+import { banner, renderDecisions, renderExecutions, renderReadme, renderStatus, shanghaiDate } from "../domain/render";
 import {
   EMPTY_ENGINEERING,
   EXTERNAL_ACTION_TITLES,
@@ -40,6 +40,14 @@ import {
   type CursorRun,
   type RepoRef,
 } from "../engineering";
+import {
+  EMPTY_EXECUTION,
+  executeAdSpend,
+  executeExternalQuote,
+  pollPublicDeploy,
+  startPublicDeploy,
+  type ExternalExecution,
+} from "../external";
 import { generateHandoff } from "../llm";
 import { NotionClient, notionEnabled } from "../notion";
 
@@ -64,7 +72,10 @@ type HandoffRow = {
 
 const DECISIONS_NOTION_KEY = "notion:decisions";
 const ENGINEERING_KEY = "engineering";
+const EXTERNAL_KEY = "external-executions";
 const POLL_SECONDS = 120;
+const DEPLOY_POLL_SECONDS = 30;
+const MAX_DEPLOY_POLLS = 40;
 /** 约 6 小时后仍未结束就停止轮询，转为失败，由 CEO 去 Cursor 查看。 */
 const MAX_POLLS = 180;
 /** CI 失败或测试不通过时自动退回研发的最多次数。 */
@@ -80,6 +91,7 @@ export interface ProjectSnapshot {
   pending: string[];
   externalActions: Record<ExternalActionKind, ExternalActionCheck>;
   engineering: EngineeringState;
+  executions: Record<ExternalActionKind, ExternalExecution>;
   workspace: Record<string, string>;
   harness: HarnessView;
   ceoReport: CeoReport;
@@ -160,6 +172,25 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
     return row[0]?.value ? { ...EMPTY_ENGINEERING, ...(JSON.parse(row[0].value) as Partial<EngineeringState>) } : { ...EMPTY_ENGINEERING };
   }
 
+  private executions(): Record<ExternalActionKind, ExternalExecution> {
+    const empty = {
+      public_deploy: EMPTY_EXECUTION("public_deploy"),
+      ad_spend: EMPTY_EXECUTION("ad_spend"),
+      external_quote: EMPTY_EXECUTION("external_quote"),
+    };
+    const row = this.sql<{ value: string | null }>`SELECT value FROM meta WHERE key = ${EXTERNAL_KEY}`;
+    return row[0]?.value ? { ...empty, ...(JSON.parse(row[0].value) as Partial<typeof empty>) } : empty;
+  }
+
+  private saveExecution(kind: ExternalActionKind, patch: Partial<ExternalExecution>): ExternalExecution {
+    const all = this.executions();
+    const next = { ...all[kind], ...patch, kind, at: new Date().toISOString() };
+    all[kind] = next;
+    this.sql`INSERT INTO meta (key, value) VALUES (${EXTERNAL_KEY}, ${JSON.stringify(all)})
+      ON CONFLICT(key) DO UPDATE SET value = excluded.value`;
+    return next;
+  }
+
   private auditLog(): AuditEntry[] {
     return this.sql<{ at: string; actor: string; event: string; detail: string | null }>`
       SELECT at, actor, event, detail FROM audit ORDER BY seq DESC LIMIT 200`.map((r) => ({
@@ -189,11 +220,13 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
     const handoffs = this.handoffs();
     const kinds: ExternalActionKind[] = ["public_deploy", "ad_spend", "external_quote"];
     const engineering = this.engineering();
+    const executions = this.executions();
     const input = this.plannerInput();
     const workspace: Record<string, string> = {
       "README.md": renderReadme(project, engineering),
       "STATUS.md": renderStatus(project, present, decisions, engineering),
       "decisions/ceo-decisions.md": renderDecisions(project, decisions),
+      "decisions/external-executions.md": renderExecutions(project, Object.values(executions)),
     };
     for (const h of handoffs) workspace[h.path] = h.content;
     return {
@@ -208,6 +241,7 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
           kinds.map((k) => [k, checkExternalAction(project, decisions, k)]),
         ) as Record<ExternalActionKind, ExternalActionCheck>,
         engineering,
+        executions,
         workspace,
         harness: describeHarness(project, input),
         ceoReport: reportToCeo(project, input),
@@ -401,6 +435,10 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
         if (pending.length) this.log("main", "停下来等 CEO 批准", pending.join("、"));
         else this.log("main", "已记录 CEO 决定", `${decision.id} ${decision.outcome}`);
       }
+      if ((input.id === "D2" || input.id === "D3" || input.id === "D4") && input.outcome === "批准") {
+        const kind = input.id === "D2" ? "public_deploy" : input.id === "D3" ? "ad_spend" : "external_quote";
+        await this.queue("runExternalAction", { kind, note: decision.note, recipient: "", amount: "" });
+      }
       if (notionEnabled(this.env)) await this.queue("syncDecisionsToNotion", {});
       return { ok: true, value: this.state };
     } catch (err) {
@@ -424,18 +462,136 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
   }
 
   /**
-   * 对外动作入口。门禁不通过就拒绝；通过也只登记执行请求，系统本身不部署、不花钱、不发信、不报价。
+   * 对外动作入口。未批准一律拒绝；批准后真正执行，并把结果写回项目记录。
+   * 缺外部账号或接口时明确失败，不假装已执行。
    */
-  requestExternalAction(input: { kind: ExternalActionKind; note?: string }): Result<{ check: ExternalActionCheck; executed: false; message: string }> {
+  async requestExternalAction(input: {
+    kind: ExternalActionKind;
+    note?: string;
+    recipient?: string;
+    amount?: string;
+  }): Promise<Result<{ check: ExternalActionCheck; executed: boolean; message: string; execution: ExternalExecution }>> {
     const check = checkExternalAction(this.state, this.decisions(), input.kind);
     const title = EXTERNAL_ACTION_TITLES[input.kind] ?? input.kind;
     if (!check.allowed) {
       this.log("main", `拒绝对外动作：${title}`, check.reason);
       return { ok: false, status: 403, error: check.reason };
     }
-    const message = `已登记「${title}」执行请求。系统不会自动执行，请由 CEO 或获授权的人在真实账号中手动操作，并把结果记回本项目。`;
-    this.log("main", `登记对外动作：${title}`, `${check.reason}；${input.note ?? ""}`);
-    return { ok: true, value: { check, executed: false, message } };
+    const execution = await this.executeExternal(input.kind, input);
+    if (execution.status === "failed") return { ok: false, status: 409, error: execution.message };
+    return { ok: true, value: { check, executed: execution.executed, message: execution.message, execution } };
+  }
+
+  async runExternalAction(payload: { kind: ExternalActionKind; note?: string; recipient?: string; amount?: string }) {
+    const check = checkExternalAction(this.state, this.decisions(), payload.kind);
+    if (!check.allowed) {
+      this.saveExecution(payload.kind, { status: "failed", executed: false, message: check.reason, url: null });
+      this.log("main", `拒绝对外动作：${EXTERNAL_ACTION_TITLES[payload.kind]}`, check.reason);
+      return;
+    }
+    await this.executeExternal(payload.kind, payload);
+  }
+
+  async pollPublicDeploy() {
+    const current = this.executions().public_deploy;
+    if (current.status !== "running") return;
+    const polls = ((current as ExternalExecution & { polls?: number }).polls ?? 0) + 1;
+    try {
+      const result = await pollPublicDeploy({
+        env: this.env,
+        slug: this.state.slug,
+        repoUrl: this.engineering().repoUrl,
+      });
+      if (result.status === "running") {
+        if (polls >= MAX_DEPLOY_POLLS) {
+          const message = "公开部署工作流长时间未结束，已停止跟踪";
+          this.saveExecution("public_deploy", { status: "failed", executed: false, message, url: null });
+          this.log("ops", "公开部署失败", message);
+          return;
+        }
+        this.saveExecution("public_deploy", { status: "running", executed: false, message: result.message, url: null });
+        await this.schedule(DEPLOY_POLL_SECONDS, "pollPublicDeploy");
+        return;
+      }
+      if (result.status === "succeeded" && result.url) {
+        this.saveEngineering({ publicUrl: result.url, publicDeployedAt: new Date().toISOString() });
+        this.saveExecution("public_deploy", { status: "succeeded", executed: true, message: result.message, url: result.url });
+        this.log("ops", "已公开部署", result.message);
+        return;
+      }
+      this.saveExecution("public_deploy", { status: "failed", executed: false, message: result.message, url: null });
+      this.log("ops", "公开部署失败", result.message);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      this.saveExecution("public_deploy", { status: "failed", executed: false, message, url: null });
+      this.log("ops", "公开部署失败", message);
+    }
+  }
+
+  private async executeExternal(
+    kind: ExternalActionKind,
+    input: { note?: string; recipient?: string; amount?: string },
+  ): Promise<ExternalExecution> {
+    const title = EXTERNAL_ACTION_TITLES[kind];
+    this.saveExecution(kind, { status: "running", executed: false, message: `正在执行「${title}」`, url: null });
+    try {
+      if (kind === "public_deploy") {
+        const started = await startPublicDeploy({
+          env: this.env,
+          slug: this.state.slug,
+          repoUrl: this.engineering().repoUrl,
+          testVerdict: this.state.testVerdict,
+        });
+        this.saveExecution(kind, {
+          status: "running",
+          executed: false,
+          message: started.message,
+          url: started.workflowUrl,
+        });
+        this.log("ops", "已触发公开部署", started.message);
+        await this.pollPublicDeploy();
+        return this.executions().public_deploy;
+      }
+      if (kind === "ad_spend") {
+        const latest = this.decisions().filter((d) => d.id === "D3").at(-1);
+        const handoffs = new Map(this.handoffs().map((h) => [h.key, h.content]));
+        const result = await executeAdSpend({
+          env: this.env,
+          slug: this.state.slug,
+          name: this.state.name,
+          budgetLimit: latest?.limit,
+          plan: handoffs.get("ads-plan") ?? "",
+          creatives: handoffs.get("creative-drafts") ?? "",
+        });
+        const execution = this.saveExecution(kind, { status: "succeeded", executed: true, message: result.message, url: null });
+        this.log("growth", "已执行投放", result.message);
+        return execution;
+      }
+      const latest = this.decisions().filter((d) => d.id === "D4").at(-1);
+      const quote = this.handoffs().find((h) => h.key === "quote-draft")?.content ?? "";
+      const result = await executeExternalQuote({
+        env: this.env,
+        slug: this.state.slug,
+        name: this.state.name,
+        priceLimit: latest?.limit,
+        quoteDraft: quote,
+        recipient: input.recipient || input.note,
+        amount: input.amount,
+      });
+      const execution = this.saveExecution(kind, {
+        status: "succeeded",
+        executed: true,
+        message: result.message,
+        url: result.paymentUrl,
+      });
+      this.log("sales", "已对外报价", result.message);
+      return execution;
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      const actor = kind === "public_deploy" ? "ops" : kind === "ad_spend" ? "growth" : "sales";
+      this.log(actor, `${title}失败`, message);
+      return this.saveExecution(kind, { status: "failed", executed: false, message, url: null });
+    }
   }
 
   // ---------- 研发流水线 ----------
@@ -682,7 +838,7 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
 
   /**
    * 测试通过后，运维把代码部署到本项目独立 Worker 的内部预览，在这里登记地址。
-   * 系统本身不部署；这不是公开上线，公开上线仍须 D2 批准且测试通过。
+   * 这不是公开上线。公开上线须测试通过且 CEO 批准 D2，批准后由系统真正部署。
    */
   recordDeployment(input: { url: string; note?: string }): Result<EngineeringState> {
     const eng = this.engineering();

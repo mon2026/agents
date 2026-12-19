@@ -1,5 +1,6 @@
 import { getAgentByName } from "agents";
 import { DECISION_OUTCOMES, EXTERNAL_ACTION_DECISION, type DecisionId, type ExternalActionKind } from "./domain/types";
+import { channelStatus } from "./external";
 import { notionEnabled } from "./notion";
 import type { Result } from "./agents/project";
 
@@ -86,6 +87,7 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
       deepseekConfigured: Boolean(env.DEEPSEEK_KEY),
       cursorConfigured: Boolean(env.CURSOR_API_KEY),
       githubConfigured: Boolean(env.GITHUB_TOKEN),
+      ...channelStatus(env),
     });
   }
 
@@ -154,7 +156,14 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
   if (action === "actions") {
     const kind = str(body.kind) as ExternalActionKind;
     if (!(kind in EXTERNAL_ACTION_DECISION)) return error(400, "未知的对外动作");
-    return fromResult(await stub.requestExternalAction({ kind, note: str(body.note).slice(0, MAX_NOTE) }));
+    return fromResult(
+      await stub.requestExternalAction({
+        kind,
+        note: str(body.note).slice(0, MAX_NOTE),
+        recipient: str(body.recipient).slice(0, 200),
+        amount: str(body.amount).slice(0, 50),
+      }),
+    );
   }
 
   if (action === "engineering") {
