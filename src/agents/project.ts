@@ -21,12 +21,23 @@ import {
   type EngineeringState,
   type ExternalActionKind,
   type Handoff,
+  type InvocationStatus,
   type ProjectState,
   type RoleId,
   type Stage,
+  type WorkerInvocation,
 } from "../domain/types";
-import { reportToCeo, type CeoReport } from "../harness/main";
-import { describeHarness, planNext, type HarnessView, type PlannerInput } from "../harness/planner";
+import { replyToCeo, reportToCeo, type CeoReport, type ChatMessage } from "../harness/main";
+import {
+  describeHarness,
+  explainPlan,
+  planNext,
+  type HarnessView,
+  type PlannerDecisionRecord,
+  type PlannerInput,
+  type PlannerReasoning,
+} from "../harness/planner";
+import { workerTitle } from "../harness/registry";
 import {
   CURSOR_ACTIVE,
   CursorClient,
@@ -80,6 +91,9 @@ const MAX_DEPLOY_POLLS = 40;
 const MAX_POLLS = 180;
 /** CI 失败或测试不通过时自动退回研发的最多次数。 */
 const MAX_FIX_ROUNDS = 3;
+const MAX_CHAT = 2000;
+const MAX_MESSAGES = 200;
+const MAX_TRACE = 200;
 
 type GenerationStage = "intake" | "feasibility" | "build";
 
@@ -95,6 +109,10 @@ export interface ProjectSnapshot {
   workspace: Record<string, string>;
   harness: HarnessView;
   ceoReport: CeoReport;
+  messages: ChatMessage[];
+  plannerReasoning: PlannerReasoning;
+  plannerHistory: PlannerDecisionRecord[];
+  invocations: WorkerInvocation[];
 }
 
 const EMPTY: ProjectState = {
@@ -134,6 +152,17 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
     )`;
     const cols = this.sql<{ name: string }>`PRAGMA table_info(handoffs)`.map((c) => c.name);
     if (!cols.includes("model")) this.sql`ALTER TABLE handoffs ADD COLUMN model TEXT`;
+    this.sql`CREATE TABLE IF NOT EXISTS messages (
+      seq INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, sender TEXT NOT NULL, text TEXT NOT NULL
+    )`;
+    this.sql`CREATE TABLE IF NOT EXISTS planner_decisions (
+      seq INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, body TEXT NOT NULL
+    )`;
+    this.sql`CREATE TABLE IF NOT EXISTS invocations (
+      seq INTEGER PRIMARY KEY AUTOINCREMENT, started_at TEXT NOT NULL, finished_at TEXT,
+      worker_id TEXT NOT NULL, worker_title TEXT NOT NULL, task TEXT NOT NULL,
+      input TEXT NOT NULL, output TEXT, status TEXT NOT NULL, error TEXT
+    )`;
   }
 
   /** 客户端连接不得改状态；所有变化走服务端方法并经过门禁。 */
@@ -212,6 +241,132 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
     };
   }
 
+  private messages(): ChatMessage[] {
+    return this.sql<{ seq: number; at: string; sender: string; text: string }>`
+      SELECT seq, at, sender, text FROM (
+        SELECT seq, at, sender, text FROM messages ORDER BY seq DESC LIMIT ${MAX_MESSAGES}
+      ) ORDER BY seq ASC`.map((r) => ({
+      seq: r.seq,
+      at: r.at,
+      from: r.sender === "ceo" ? "ceo" : "main",
+      text: r.text,
+    }));
+  }
+
+  private addMessage(from: "ceo" | "main", text: string): ChatMessage {
+    const at = new Date().toISOString();
+    this.sql`INSERT INTO messages (at, sender, text) VALUES (${at}, ${from}, ${text})`;
+    const row = this.sql<{ seq: number }>`SELECT seq FROM messages ORDER BY seq DESC LIMIT 1`[0];
+    const extra = this.sql<{ n: number }>`SELECT COUNT(*) AS n FROM messages`[0]?.n ?? 0;
+    if (extra > MAX_MESSAGES) {
+      this.sql`DELETE FROM messages WHERE seq IN (SELECT seq FROM messages ORDER BY seq ASC LIMIT ${extra - MAX_MESSAGES})`;
+    }
+    return { seq: row?.seq ?? 0, at, from, text };
+  }
+
+  private ensureGreeting() {
+    if (!this.state.slug) return;
+    const n = this.sql<{ n: number }>`SELECT COUNT(*) AS n FROM messages`[0]?.n ?? 0;
+    if (n) return;
+    this.addMessage("main", replyToCeo({ ...EMPTY, ...this.state }, this.plannerInput()));
+  }
+
+  private plannerHistory(): PlannerDecisionRecord[] {
+    return this.sql<{ seq: number; at: string; body: string }>`
+      SELECT seq, at, body FROM (
+        SELECT seq, at, body FROM planner_decisions ORDER BY seq DESC LIMIT ${MAX_TRACE}
+      ) ORDER BY seq ASC`.map((r) => ({
+      seq: r.seq,
+      at: r.at,
+      ...(JSON.parse(r.body) as PlannerReasoning),
+    }));
+  }
+
+  private recordPlannerDecision(forceKeys?: string[] | null) {
+    const reasoning = explainPlan(this.plannerInput(forceKeys), {
+      name: this.state.name,
+      idea: this.state.idea,
+      job: "idle",
+      jobLabel: null,
+    });
+    this.sql`INSERT INTO planner_decisions (at, body) VALUES (${new Date().toISOString()}, ${JSON.stringify(reasoning)})`;
+    const extra = this.sql<{ n: number }>`SELECT COUNT(*) AS n FROM planner_decisions`[0]?.n ?? 0;
+    if (extra > MAX_TRACE) {
+      this.sql`DELETE FROM planner_decisions WHERE seq IN (SELECT seq FROM planner_decisions ORDER BY seq ASC LIMIT ${extra - MAX_TRACE})`;
+    }
+    return reasoning;
+  }
+
+  private invocations(): WorkerInvocation[] {
+    return this.sql<{
+      seq: number;
+      started_at: string;
+      finished_at: string | null;
+      worker_id: string;
+      worker_title: string;
+      task: string;
+      input: string;
+      output: string | null;
+      status: string;
+      error: string | null;
+    }>`SELECT * FROM (
+        SELECT * FROM invocations ORDER BY seq DESC LIMIT ${MAX_TRACE}
+      ) ORDER BY seq ASC`.map((r) => ({
+      seq: r.seq,
+      startedAt: r.started_at,
+      finishedAt: r.finished_at,
+      workerId: r.worker_id,
+      workerTitle: r.worker_title,
+      task: r.task,
+      input: r.input,
+      output: r.output,
+      status: r.status as InvocationStatus,
+      error: r.error,
+    }));
+  }
+
+  private startInvocation(workerId: string, task: string, input: string): number {
+    this.sql`INSERT INTO invocations (started_at, finished_at, worker_id, worker_title, task, input, output, status, error)
+      VALUES (${new Date().toISOString()}, ${null}, ${workerId}, ${workerTitle(workerId)}, ${task}, ${input}, ${null}, ${"running"}, ${null})`;
+    return this.sql<{ seq: number }>`SELECT seq FROM invocations ORDER BY seq DESC LIMIT 1`[0]?.seq ?? 0;
+  }
+
+  private finishInvocation(seq: number, status: InvocationStatus, output: string | null, error: string | null) {
+    this.sql`UPDATE invocations SET finished_at = ${new Date().toISOString()}, status = ${status}, output = ${output}, error = ${error}
+      WHERE seq = ${seq}`;
+  }
+
+  /** 旧项目没有调用表时，用已有交接物补出可查看的历史，不编造输入细节。 */
+  private backfillInvocations() {
+    const n = this.sql<{ n: number }>`SELECT COUNT(*) AS n FROM invocations`[0]?.n ?? 0;
+    if (n) return;
+    for (const h of this.handoffs().sort((a, b) => a.updatedAt.localeCompare(b.updatedAt))) {
+      this.sql`INSERT INTO invocations (started_at, finished_at, worker_id, worker_title, task, input, output, status, error)
+        VALUES (${h.updatedAt}, ${h.updatedAt}, ${h.role}, ${workerTitle(h.role)}, ${h.title},
+        ${`历史交接物 ${h.path}。当时未单独保存调用输入。`}, ${h.content}, ${"succeeded"}, ${null})`;
+    }
+  }
+
+  private backfillPlannerHistory() {
+    const n = this.sql<{ n: number }>`SELECT COUNT(*) AS n FROM planner_decisions`[0]?.n ?? 0;
+    if (n) return;
+    const events = this.sql<{ at: string; detail: string | null }>`
+      SELECT at, detail FROM audit WHERE actor = ${"planner"} AND event = ${"决定下一步"} ORDER BY seq ASC LIMIT ${MAX_TRACE}`;
+    for (const e of events) {
+      const body: PlannerReasoning = {
+        requirements: `项目「${this.state.name}」。CEO 想法原文：${this.state.idea}`,
+        goals: "按当时进展决定下一步 worker。",
+        progress: e.detail ? `当时决定：${e.detail}` : "当时决定已记入审计。",
+        nextWorkerId: null,
+        nextWorkerTitle: null,
+        nextAction: e.detail || "决定下一步",
+        why: "这是升级前留下的派工记录，当时没有保存完整推理字段。",
+        planKind: "idle",
+      };
+      this.sql`INSERT INTO planner_decisions (at, body) VALUES (${e.at}, ${JSON.stringify(body)})`;
+    }
+  }
+
   snapshot(): Result<ProjectSnapshot> {
     if (!this.state.slug) return { ok: false, status: 404, error: "项目不存在" };
     const project = { ...EMPTY, ...this.state, currentWorker: this.state.currentWorker ?? null };
@@ -222,6 +377,9 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
     const engineering = this.engineering();
     const executions = this.executions();
     const input = this.plannerInput();
+    this.ensureGreeting();
+    this.backfillInvocations();
+    this.backfillPlannerHistory();
     const workspace: Record<string, string> = {
       "README.md": renderReadme(project, engineering),
       "STATUS.md": renderStatus(project, present, decisions, engineering),
@@ -245,6 +403,15 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
         workspace,
         harness: describeHarness(project, input),
         ceoReport: reportToCeo(project, input),
+        messages: this.messages(),
+        plannerReasoning: explainPlan(input, {
+          name: project.name,
+          idea: project.idea,
+          job: project.job,
+          jobLabel: project.jobLabel,
+        }),
+        plannerHistory: this.plannerHistory(),
+        invocations: this.invocations(),
       },
     };
   }
@@ -279,8 +446,24 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
     this.setState({ ...EMPTY, ...input, createdAt: now, updatedAt: now });
     this.log("ceo", "提交想法", input.idea);
     this.log("main", "接收想法并登记独立项目", `slug=${input.slug}；GitHub、Cloudflare 待建；Notion ${notionEnabled(this.env) ? "将同步" : "未配置"}`);
+    this.addMessage("ceo", `提交想法：${input.idea}`);
+    this.addMessage("main", replyToCeo(this.state, this.plannerInput()));
     await this.kickPlanner();
     return { ok: true, value: this.state };
+  }
+
+  /** CEO 在控制台和 Main 对话。只汇报，不派工，不代替门禁。 */
+  talkToMain(text: string): Result<{ messages: ChatMessage[]; reply: string }> {
+    if (!this.state.slug) return { ok: false, status: 404, error: "项目不存在" };
+    const trimmed = text.trim();
+    if (!trimmed) return { ok: false, status: 400, error: "消息不能为空" };
+    if (trimmed.length > MAX_CHAT) return { ok: false, status: 400, error: `消息最多 ${MAX_CHAT} 字` };
+    this.addMessage("ceo", trimmed);
+    const reply = replyToCeo({ ...EMPTY, ...this.state }, this.plannerInput(), trimmed);
+    this.addMessage("main", reply);
+    this.log("ceo", "向 Main 发消息", trimmed.slice(0, 200));
+    this.log("main", "回复 CEO", reply.slice(0, 200));
+    return { ok: true, value: { messages: this.messages(), reply } };
   }
 
   /** Main 把活交给 planner；planner 再按注册表派给 worker。 */
@@ -299,10 +482,13 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
           const pending = pendingCeoDecisions(this.state.stage, this.present(), this.decisions());
           if (pending.length) this.log("main", "停下来等 CEO 批准", pending.join("、"));
           else this.log("main", "向 CEO 汇报进展", "指定交接物已重做");
+          this.addMessage("main", replyToCeo({ ...EMPTY, ...this.state, job: "idle", jobLabel: null }, this.plannerInput()));
           return;
         }
+        const reasoning = this.recordPlannerDecision(remaining);
         const plan = planNext(this.plannerInput(remaining));
         this.log("planner", "决定下一步", plan.kind === "handoff" ? `${plan.workerId} · ${plan.title}` : plan.kind);
+        this.log("planner", "决策依据", `${reasoning.why}｜下一步：${reasoning.nextAction}`);
 
         if (plan.kind === "handoff") {
           const def = HANDOFF_BY_KEY.get(plan.key);
@@ -323,12 +509,14 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
           await this.startEngineering({}, true);
           const pending = pendingCeoDecisions(this.state.stage, this.present(), this.decisions());
           if (pending.length) this.log("main", "停下来等 CEO 批准", pending.join("、"));
+          this.addMessage("main", replyToCeo({ ...EMPTY, ...this.state, job: "idle", jobLabel: null }, this.plannerInput()));
           return;
         }
 
         this.patch({ job: "idle", jobLabel: null, currentWorker: null });
         if (plan.kind === "wait-ceo") this.log("main", "停下来等 CEO 批准", plan.pending.join("、"));
         else this.log("main", "向 CEO 汇报进展", plan.kind === "track" || plan.kind === "wait-worker" ? plan.activity : plan.report);
+        this.addMessage("main", replyToCeo({ ...EMPTY, ...this.state }, this.plannerInput()));
         return;
       }
       throw new Error("Planner 循环次数过多，已停止");
@@ -348,26 +536,43 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
     this.patch({ jobLabel: `${roleTitle(def.role)}：${def.title}`, currentWorker: def.role });
     const all = new Map(this.handoffs().map((h) => [h.key, h]));
     const decisions = this.decisions();
-    const gen = await generateHandoff(this.env, def, {
-      slug: this.state.slug,
-      name: this.state.name,
-      idea: this.state.idea,
-      date: shanghaiDate(),
-      ceoNotes: decisions.map((d) => `${d.id} ${d.outcome}：${d.note}`),
-      previous: def.dependsOn
-        .map((k) => all.get(k))
-        .filter((h): h is Handoff => Boolean(h))
-        .map((h) => ({ title: h.title, content: h.content })),
-    });
-    const content = banner(this.state, { role: def.role, source: gen.source, model: gen.model }) + gen.content;
-    const now = new Date().toISOString();
-    const old = all.get(def.key);
-    this.sql`INSERT INTO handoffs (key, role, title, path, content, source, model, updated_at, notion_page_id)
-      VALUES (${def.key}, ${def.role}, ${def.title}, ${def.path}, ${content}, ${gen.source}, ${gen.model}, ${now}, ${old?.notionPageId ?? null})
-      ON CONFLICT(key) DO UPDATE SET content = excluded.content, source = excluded.source, model = excluded.model, updated_at = excluded.updated_at`;
-    const how = `生成方式：${gen.source}${gen.model ? `（${gen.model}）` : ""}`;
-    this.log(def.role, `交出${def.title}`, gen.warning ? `${how}；${gen.warning}` : how);
-    await this.syncToNotion(def.key, def.title, content, old?.notionPageId ?? null);
+    const previous = def.dependsOn
+      .map((k) => all.get(k))
+      .filter((h): h is Handoff => Boolean(h))
+      .map((h) => ({ title: h.title, content: h.content }));
+    const inputText = [
+      `任务：${def.title}（${def.key}）`,
+      `项目：${this.state.name}（${this.state.slug}）`,
+      `CEO 想法：${this.state.idea}`,
+      previous.length ? `前置交接物：${previous.map((p) => p.title).join("、")}` : "前置交接物：无",
+      decisions.length ? `CEO 决定：${decisions.map((d) => `${d.id} ${d.outcome}`).join("；")}` : "CEO 决定：无",
+      `写作要求：${def.guidance}`,
+    ].join("\n");
+    const seq = this.startInvocation(def.role, def.title, inputText);
+    try {
+      const gen = await generateHandoff(this.env, def, {
+        slug: this.state.slug,
+        name: this.state.name,
+        idea: this.state.idea,
+        date: shanghaiDate(),
+        ceoNotes: decisions.map((d) => `${d.id} ${d.outcome}：${d.note}`),
+        previous,
+      });
+      const content = banner(this.state, { role: def.role, source: gen.source, model: gen.model }) + gen.content;
+      const now = new Date().toISOString();
+      const old = all.get(def.key);
+      this.sql`INSERT INTO handoffs (key, role, title, path, content, source, model, updated_at, notion_page_id)
+        VALUES (${def.key}, ${def.role}, ${def.title}, ${def.path}, ${content}, ${gen.source}, ${gen.model}, ${now}, ${old?.notionPageId ?? null})
+        ON CONFLICT(key) DO UPDATE SET content = excluded.content, source = excluded.source, model = excluded.model, updated_at = excluded.updated_at`;
+      const how = `生成方式：${gen.source}${gen.model ? `（${gen.model}）` : ""}`;
+      this.log(def.role, `交出${def.title}`, gen.warning ? `${how}；${gen.warning}` : how);
+      this.finishInvocation(seq, "succeeded", content, gen.warning ?? null);
+      await this.syncToNotion(def.key, def.title, content, old?.notionPageId ?? null);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.finishInvocation(seq, "failed", null, msg);
+      throw err;
+    }
   }
 
   private async ensureNotionProjectPage(client: NotionClient): Promise<string> {
@@ -614,6 +819,16 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
    * build 阶段交接物完成后自动调用一次（auto），之后 CEO 可在控制台手动重试。
    */
   async startEngineering(input: { repoUrl?: string; repoName?: string }, auto = false): Promise<Result<EngineeringState>> {
+    const seq = this.startInvocation(
+      "engineering",
+      "建仓并让 Cursor 写代码",
+      [
+        `项目：${this.state.name}（${this.state.slug}）`,
+        `CEO 想法：${this.state.idea}`,
+        input.repoUrl ? `指定仓库：${input.repoUrl}` : "仓库：由流水线建立或沿用本项目已有仓库",
+        `任务：建立本项目独立仓库，启动 Cursor 研发 agent 写最小可用代码并开 PR`,
+      ].join("\n"),
+    );
     try {
       if (!auto && this.state.job === "running") throw new GateError("岗位还在工作，请等本轮交接物完成", 409);
       assertCanStartEngineering(this.state, this.decisions(), this.present());
@@ -623,7 +838,11 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
         throw new GateError("研发已提交代码，后续由合并、测试流程继续", 409);
       }
 
-      if (!this.env.CURSOR_API_KEY) return this.waitForConfig("公司 Worker 未配置 CURSOR_API_KEY（Secret）", auto);
+      if (!this.env.CURSOR_API_KEY) {
+        const waiting = this.waitForConfig("公司 Worker 未配置 CURSOR_API_KEY（Secret）", auto);
+        this.finishInvocation(seq, "failed", waiting.ok ? waiting.value.reason : null, "公司 Worker 未配置 CURSOR_API_KEY（Secret）");
+        return waiting;
+      }
 
       let repo: RepoRef | null = null;
       let source: EngineeringState["repoSource"] = current.repoSource;
@@ -638,10 +857,11 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
         source = "github-token";
         repo = parseProductRepo(`https://github.com/${this.env.GITHUB_OWNER}/${name}`, this.env);
       } else {
-        return this.waitForConfig(
-          "没有建仓凭据：请给公司 Worker 配置 GITHUB_TOKEN（Secret），或由 CEO 建好本项目仓库后在控制台填入仓库地址",
-          auto,
-        );
+        const reason =
+          "没有建仓凭据：请给公司 Worker 配置 GITHUB_TOKEN（Secret），或由 CEO 建好本项目仓库后在控制台填入仓库地址";
+        const waiting = this.waitForConfig(reason, auto);
+        this.finishInvocation(seq, "failed", null, reason);
+        return waiting;
       }
 
       const hq = await this.hq();
@@ -675,6 +895,14 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
         runStatus: run.status,
       });
       this.log("engineering", "Cursor 研发 agent 已开工", `${repo.url}；${eng.cursorAgentUrl}`);
+      this.finishInvocation(
+        seq,
+        "succeeded",
+        [`状态：${eng.status}`, eng.repoUrl ? `仓库：${eng.repoUrl}` : "", eng.cursorAgentUrl ? `Cursor：${eng.cursorAgentUrl}` : ""]
+          .filter(Boolean)
+          .join("\n"),
+        null,
+      );
       await this.schedule(POLL_SECONDS, "pollEngineering");
       return { ok: true, value: eng };
     } catch (err) {
@@ -683,7 +911,9 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
         this.saveEngineering({ status: "failed", reason });
         this.log("engineering", "研发启动失败", reason);
       }
-      return fail(err);
+      const failed = fail(err);
+      this.finishInvocation(seq, "failed", null, failed.error);
+      return failed;
     }
   }
 

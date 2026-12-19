@@ -37,6 +37,9 @@ intake → feasibility →（CEO 决定 D1）→ build → ceo-external →（CE
 - 每份交接物页眉都写本项目的 slug 和名称，并标「草稿，未经 CEO 批准不得对外使用」。
 - 每份交接物在页眉和控制台里都标明实际用的模型（Workers AI、DeepSeek 备用或模板占位）。
 - 控制台「Harness 分工」展示 Main、Planner 和各 worker 当前在干什么。
+- 控制台「和 Main 对话」按项目保存。CEO 发消息后，Main 回复进展、待批准事项和下一步。对话不能代替门禁。
+- 控制台「Planner 决策过程」展示需求、目标、当前进展、下一步找哪个 worker 以及为什么，历史决策可点开。
+- 控制台「Planner 调用 worker」按时间列出每次调用：谁、输入、产出、成功或失败，可点开看详情。
 
 ### 怎样新增一个 worker 角色
 
@@ -92,7 +95,7 @@ cp .dev.vars.example .dev.vars   # 改一下 CEO_TOKEN
 npm run dev                       # 离线模式：http://localhost:8787
 ```
 
-打开 <http://localhost:8787>，输入 `.dev.vars` 里的 `CEO_TOKEN`，就能提交想法、看各项目阶段和交接物、作决定。
+打开 <http://localhost:8787>，输入 `.dev.vars` 里的 `CEO_TOKEN`，就能提交想法、和 Main 对话、看 Planner 决策与 worker 调用、看各项目阶段和交接物、作决定。
 
 两种本地模式：
 
@@ -113,7 +116,7 @@ npm run typecheck
 npm run check       # 类型检查 + 测试 + wrangler deploy --dry-run（只打包，不上传）
 ```
 
-测试覆盖：门禁规则、阶段推进、决定校验；鉴权；从提交想法到 D1 门禁的完整链路；D1 批准后 build 阶段草稿全部生成（含市场与社交媒体）；harness 注册表、Planner 派工和 Main 门禁汇报；未批准时对外动作被拒、批准后真正执行并把结果写回；缺外部账号时明确失败；项目之间互不影响；改方向后重做可行性；Workers AI 返回解析、DeepSeek 备用与模板回退；Notion 块转换与分批写入；研发流水线（D1 前拒绝、自动建仓、Cursor 开工与完成、CI 通过后自动合并、CI 失败退回原 PR 修复、测试不通过退回并开新 PR、测试通过前不能登记部署、仓库归属校验、Cursor 无权限时失败、内部预览登记）。GitHub、Cursor、DeepSeek 在测试里由 `test/mock-services.ts` 假服务代替，不会真的调用。
+测试覆盖：门禁规则、阶段推进、决定校验；鉴权；从提交想法到 D1 门禁的完整链路；D1 批准后 build 阶段草稿全部生成（含市场与社交媒体）；harness 注册表、Planner 派工、Main 门禁汇报、Main 对话和 Planner 决策说明；未批准时对外动作被拒、批准后真正执行并把结果写回；缺外部账号时明确失败；项目之间互不影响；改方向后重做可行性；Workers AI 返回解析、DeepSeek 备用与模板回退；Notion 块转换与分批写入；研发流水线（D1 前拒绝、自动建仓、Cursor 开工与完成、CI 通过后自动合并、CI 失败退回原 PR 修复、测试不通过退回并开新 PR、测试通过前不能登记部署、仓库归属校验、Cursor 无权限时失败、内部预览登记）。GitHub、Cursor、DeepSeek 在测试里由 `test/mock-services.ts` 假服务代替，不会真的调用。
 
 ## 配置
 
@@ -154,7 +157,8 @@ npm run check       # 类型检查 + 测试 + wrangler deploy --dry-run（只打
 | GET | `/api/health` | 运行模式，以及 Notion、DeepSeek、Cursor、GitHub、公开部署、投放、报价收款是否已配置（只给是否，不给值） |
 | GET | `/api/projects` | 项目列表 |
 | POST | `/api/projects` | 提交想法 `{name, idea, slug?}` |
-| GET | `/api/projects/:slug` | 项目状态、交接物、决定、审计、门禁状态，以及 Main / Planner / 各 worker 的分工与当前动作 |
+| GET | `/api/projects/:slug` | 项目状态、交接物、决定、审计、门禁状态，Main / Planner / 各 worker 分工，以及 Main 对话、Planner 决策过程和 worker 调用记录 |
+| POST | `/api/projects/:slug/messages` | CEO 给 Main 发消息 `{text}`。Main 回复进展、待批准事项和下一步。对话按项目保存，不能代替门禁 |
 | GET | `/api/projects/:slug/export` | 按工作副本目录结构导出全部 Markdown，可复制到资料库 `docs/company/projects/<slug>/` |
 | POST | `/api/projects/:slug/decisions` | CEO 决定 `{id, outcome, note, limit?, confirm: slug}` |
 | POST | `/api/projects/:slug/regenerate` | 重做某阶段交接物 `{stage, keys?}`，同样受门禁约束 |
@@ -169,7 +173,7 @@ src/agents/project.ts     ProjectAgent：一个想法一个实例；Main 对接 
 src/agents/company.ts     CompanyAgent：slug 登记处
 src/harness/registry.ts   worker 注册表：提示词、工具、职责；新增角色从这里加
 src/harness/planner.ts    按进展决定下一步 worker，并生成控制台分工视图
-src/harness/main.ts       Main 给 CEO 的进展汇报
+src/harness/main.ts       Main 给 CEO 的进展汇报和对话回复
 src/domain/gates.ts       阶段门禁与 CEO 决定规则（纯函数，单测覆盖）
 src/domain/catalog.ts     交接物定义、依赖与写作要求
 src/domain/render.ts      README / STATUS / CEO 决定记录的渲染

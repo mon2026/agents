@@ -62,6 +62,9 @@ let current = null;
 let selectedDoc = null;
 let pollTimer = null;
 let actionMsg = "";
+let chatDraft = "";
+let openPlanner = new Set();
+let openInvocation = new Set();
 
 async function api(path, options = {}) {
   const res = await fetch(`/api${path}`, {
@@ -168,7 +171,7 @@ async function loadProjects() {
 }
 
 async function openProject(slug) {
-  if (current?.project.slug !== slug) (selectedDoc = null), (actionMsg = "");
+  if (current?.project.slug !== slug) (selectedDoc = null), (actionMsg = ""), (chatDraft = ""), (openPlanner = new Set()), (openInvocation = new Set());
   location.hash = slug;
   current = await api(`/projects/${slug}`);
   renderDetail();
@@ -208,6 +211,9 @@ function renderDetail() {
     job.textContent = pending.length ? `等待 CEO 决定：${pending.map((p) => DECISIONS[p].title).join("、")}` : "";
   }
   f("ceo-report").textContent = ceoReport?.summary || "";
+  renderChat(f, project, current.messages || []);
+  renderPlanner(f, current.plannerReasoning, current.plannerHistory || []);
+  renderInvocations(f, current.invocations || []);
   renderHarness(f, harness);
 
   renderDecisionForm(f, project, pending);
@@ -223,6 +229,8 @@ function renderDetail() {
     );
   }
   root.replaceChildren(frag);
+  const chatLog = root.querySelector(".chat-log");
+  if (chatLog) chatLog.scrollTop = chatLog.scrollHeight;
 }
 
 function renderDecisionForm(f, project, pending) {
@@ -405,6 +413,119 @@ function renderEngineering(f, project, eng) {
   const refresh = f("eng-refresh");
   if (eng.status !== "coding" && eng.status !== "committed") refresh.remove();
   else refresh.addEventListener("click", () => send({ op: "refresh" }));
+}
+
+function renderChat(f, project, messages) {
+  const log = f("chat-log");
+  log.replaceChildren();
+  if (!messages.length) log.append(el("p", { class: "muted" }, "还没有对话。可以直接问 Main 现在进展如何。"));
+  for (const m of messages) {
+    log.append(
+      el(
+        "div",
+        { class: `bubble ${m.from}` },
+        el("small", {}, `${m.from === "ceo" ? "CEO" : "Main"} · ${fmtTime(m.at)}`),
+        m.text,
+      ),
+    );
+  }
+  const form = f("chat-form");
+  const box = form.elements.text;
+  box.value = chatDraft;
+  box.addEventListener("input", () => {
+    chatDraft = box.value;
+  });
+  const errBox = f("chat-error");
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const text = box.value.trim();
+    errBox.textContent = "";
+    if (!text) return;
+    try {
+      await api(`/projects/${project.slug}/messages`, { method: "POST", body: JSON.stringify({ text }) });
+      chatDraft = "";
+      await openProject(project.slug);
+    } catch (err) {
+      errBox.textContent = err.message;
+    }
+  });
+}
+
+function fillReason(dl, reasoning) {
+  dl.replaceChildren();
+  const row = (k, v) => {
+    dl.append(el("dt", {}, k), el("dd", {}, v || "—"));
+  };
+  row("需求", reasoning.requirements);
+  row("目标", reasoning.goals);
+  row("当前进展", reasoning.progress);
+  row("下一步", reasoning.nextWorkerTitle ? `${reasoning.nextWorkerTitle} · ${reasoning.nextAction}` : reasoning.nextAction);
+  row("为什么", reasoning.why);
+}
+
+function reasonList(reasoning) {
+  const dl = el("dl", { class: "reason" });
+  fillReason(dl, reasoning);
+  return dl;
+}
+
+function renderPlanner(f, now, history) {
+  const box = f("planner-now");
+  if (now) fillReason(box, now);
+  else box.replaceChildren(el("p", { class: "muted" }, "暂无决策。"));
+  const list = f("planner-history");
+  list.replaceChildren();
+  if (!history.length) list.append(el("li", { class: "muted" }, "还没有历史决策。"));
+  for (const item of history) {
+    const details = el("details", openPlanner.has(item.seq) ? { open: "" } : {});
+    details.addEventListener("toggle", () => {
+      if (details.open) openPlanner.add(item.seq);
+      else openPlanner.delete(item.seq);
+    });
+    details.append(
+      el(
+        "summary",
+        {},
+        el("time", { class: "meta" }, fmtTime(item.at)),
+        item.nextWorkerTitle ? `下一步找 ${item.nextWorkerTitle}` : item.nextAction,
+      ),
+      reasonList(item),
+    );
+    list.append(el("li", {}, details));
+  }
+}
+
+const INVOKE_LABEL = { running: "进行中", succeeded: "成功", failed: "失败" };
+
+function renderInvocations(f, invocations) {
+  const list = f("invocations");
+  list.replaceChildren();
+  if (!invocations.length) list.append(el("li", { class: "muted" }, "还没有调用记录。"));
+  for (const item of invocations) {
+    const details = el("details", openInvocation.has(item.seq) ? { open: "" } : {});
+    details.addEventListener("toggle", () => {
+      if (details.open) openInvocation.add(item.seq);
+      else openInvocation.delete(item.seq);
+    });
+    const statusClass = item.status === "succeeded" ? "ok" : item.status === "failed" ? "bad" : "run";
+    details.append(
+      el(
+        "summary",
+        {},
+        el("time", { class: "meta" }, fmtTime(item.startedAt)),
+        el("strong", {}, item.workerTitle),
+        item.task,
+        el("span", { class: statusClass }, INVOKE_LABEL[item.status] || item.status),
+      ),
+      el("p", { class: "meta" }, `调用了：${item.workerTitle}（${item.workerId}）`),
+      el("p", {}, "输入"),
+      el("pre", {}, item.input || "—"),
+      el("p", {}, "产出"),
+      el("pre", {}, item.output || item.error || "尚无产出"),
+      item.error ? el("p", { class: "bad" }, `失败原因：${item.error}`) : el("span"),
+    );
+    list.append(el("li", {}, details));
+  }
 }
 
 function renderHarness(f, harness) {

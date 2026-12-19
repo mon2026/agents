@@ -96,7 +96,31 @@ button.secondary { background: #fff; color: var(--accent); }
 .audit li { padding: 5px 0; border-bottom: 1px dashed var(--line); }
 .audit time { color: var(--muted); margin-right: 8px; }
 
+.chat-log { display: flex; flex-direction: column; gap: 8px; max-height: 360px; overflow: auto; padding: 8px; background: #f7f8fb; border: 1px solid var(--line); border-radius: 8px; margin-bottom: 10px; }
+.bubble { max-width: 86%; padding: 8px 10px; border-radius: 10px; white-space: pre-wrap; line-height: 1.5; }
+.bubble small { display: block; color: var(--muted); font-size: 11px; margin-bottom: 4px; }
+.bubble.ceo { align-self: flex-end; background: #e8eeff; }
+.bubble.main { align-self: flex-start; background: #fff; border: 1px solid var(--line); }
+.chat-form { display: grid; grid-template-columns: 1fr auto; gap: 8px; align-items: end; }
+.chat-form .error { grid-column: 1 / -1; }
+
+.reason { display: grid; grid-template-columns: 88px 1fr; gap: 8px 12px; margin: 0 0 12px; }
+.reason dt { color: var(--muted); font-size: 12px; }
+.reason dd { margin: 0; line-height: 1.5; }
+.subhead { margin: 8px 0; font-size: 13px; color: var(--muted); font-weight: 600; }
+
+.timeline { list-style: none; margin: 0; padding: 0; max-height: 420px; overflow: auto; }
+.timeline > li { border: 1px solid var(--line); border-radius: 8px; margin-bottom: 8px; }
+.timeline details { padding: 8px 10px; }
+.timeline summary { cursor: pointer; display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.timeline summary::-webkit-details-marker { color: var(--muted); }
+.timeline .meta { color: var(--muted); font-size: 12px; }
+.timeline pre { white-space: pre-wrap; background: #f7f8fb; border-radius: 6px; padding: 8px; font: inherit; font-size: 12px; max-height: 240px; overflow: auto; }
+.ok { color: var(--ok); }
+.bad { color: var(--bad); }
+.run { color: var(--accent); }
+
 @media (max-width: 960px) {
   .layout { grid-template-columns: 1fr; }
-  .docs, .actions, .decision-form { grid-template-columns: 1fr; }
+  .docs, .actions, .decision-form, .chat-form, .reason { grid-template-columns: 1fr; }
 }

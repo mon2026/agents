@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { HANDOFFS } from "../src/domain/catalog";
 import { EMPTY_ENGINEERING, type Decision } from "../src/domain/types";
-import { reportToCeo } from "../src/harness/main";
-import { describeHarness, nextHandoff, planNext, type PlannerInput } from "../src/harness/planner";
+import { replyToCeo, reportToCeo } from "../src/harness/main";
+import { describeHarness, explainPlan, nextHandoff, planNext, type PlannerInput } from "../src/harness/planner";
 import { WORKERS, workerById } from "../src/harness/registry";
 
 const d1 = (outcome: string): Decision => ({
@@ -139,5 +139,59 @@ describe("控制台能看出分工", () => {
     );
     expect(report.waitingForCeo).toBe(true);
     expect(report.summary).toContain("D1");
+  });
+});
+
+describe("Planner 决策过程可展示", () => {
+  it("intake 时写明需求、目标、进展、下一步 worker 和原因", () => {
+    const reasoning = explainPlan(input({ stage: "intake", present: new Set() }), {
+      name: "发票催收提醒",
+      idea: "给小微企业财务用，自动提醒客户逾期发票。",
+    });
+    expect(reasoning.requirements).toContain("发票催收提醒");
+    expect(reasoning.requirements).toContain("逾期发票");
+    expect(reasoning.goals).toContain("想法卡");
+    expect(reasoning.nextWorkerId).toBe("product");
+    expect(reasoning.nextWorkerTitle).toBe("产品经理");
+    expect(reasoning.nextAction).toContain("想法卡");
+    expect(reasoning.why).toContain("产品经理");
+    expect(reasoning.planKind).toBe("handoff");
+  });
+
+  it("可行性完成后说明为何停下来等 CEO，而不是派研发", () => {
+    const reasoning = explainPlan(input({ stage: "feasibility", present: feasibility }), {
+      name: "示例",
+      idea: "想法",
+    });
+    expect(reasoning.planKind).toBe("wait-ceo");
+    expect(reasoning.nextWorkerId).toBeNull();
+    expect(reasoning.why).toContain("D1");
+    expect(reasoning.progress).toContain("可行性备忘录");
+  });
+});
+
+describe("Main 对话回复", () => {
+  it("回复里包含进展、待批准事项和下一步，并声明对话不能代替门禁", () => {
+    const project = {
+      slug: "x",
+      name: "示例",
+      idea: "想法",
+      stage: "feasibility" as const,
+      createdAt: "",
+      updatedAt: "",
+      job: "idle" as const,
+      jobLabel: null,
+      lastError: null,
+      currentWorker: null,
+      testVerdict: "未测试" as const,
+      notionPageId: null,
+    };
+    const text = replyToCeo(project, input({ stage: "feasibility", present: feasibility }), "现在怎么样了");
+    expect(text).toContain("收到：「现在怎么样了」");
+    expect(text).toContain("进展：");
+    expect(text).toContain("待你批准");
+    expect(text).toContain("D1");
+    expect(text).toContain("下一步：");
+    expect(text).toContain("对话不能代替门禁");
   });
 });
