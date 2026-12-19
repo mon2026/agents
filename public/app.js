@@ -421,6 +421,12 @@ function renderEngineering(f, project, eng) {
     e.preventDefault();
     send({ op: "record-test", ...Object.fromEntries(new FormData(testForm)) });
   });
+  const productionForm = f("eng-production");
+  if (eng.status !== "test-passed" || !eng.publicUrl || project.stage === "stopped") productionForm.remove();
+  else productionForm.addEventListener("submit", (e) => {
+    e.preventDefault();
+    send({ op: "record-production", ...Object.fromEntries(new FormData(productionForm)) });
+  });
   const deployForm = f("eng-deploy");
   if (eng.status !== "test-passed" || project.stage === "stopped") deployForm.remove();
   else deployForm.addEventListener("submit", (e) => {

@@ -592,6 +592,38 @@ describe("D2 公开部署失败回流", () => {
   });
 });
 
+describe("生产问题回炉", () => {
+  it("公开上线后登记生产问题会退回研发，修好后再公开部署", async () => {
+    const slug = "prod-scan";
+    await readyForPublicDeploy(slug);
+    expect((await decide(slug, { id: "D2", outcome: "批准", note: "公开上线" })).status).toBe(200);
+    const deployed = await waitForDeploy(slug, ["succeeded"]);
+    expect(deployed.engineering.publicUrl).toBe(`https://${slug}.moncici.workers.dev`);
+
+    const recorded = await engineering(slug, {
+      op: "record-production",
+      note: "线上 POST /api/scan 返回 502。Worker 访问 Binance 403，CoinGecko 无 User-Agent 为 403。",
+    });
+    expect(recorded.status).toBe(200);
+    expect(recorded.body.status).toBe("coding");
+    expect(recorded.body.productionFixRounds).toBe(1);
+    const after = await snapshot(slug);
+    expect(after.project.testVerdict).toBe("不通过");
+    expect(after.audit.some((a) => a.event === "登记生产问题")).toBe(true);
+    expect(after.plannerHistory.some((h) => (h.nextAction + h.why + h.progress).includes("生产") || h.planKind === "track")).toBe(true);
+
+    const refresh = async () => (await call(`/projects/${slug}/engineering`, { body: { op: "refresh" } })).body;
+    expect(await refresh()).toMatchObject({ status: "committed" });
+    expect(await refresh()).toMatchObject({ status: "testing" });
+    expect((await engineering(slug, { op: "record-test", verdict: "通过", note: "生产问题修复后复测通过" })).status).toBe(200);
+    const redeployed = await waitForDeploy(slug, ["succeeded"]);
+    expect(redeployed.engineering.productionIssue).toBeNull();
+    expect(redeployed.executions.public_deploy.status).toBe("succeeded");
+    expect(redeployed.executions.public_deploy.message).toContain("公开部署成功");
+    expect(redeployed.executions.public_deploy.message).not.toContain("失败（404）");
+  });
+});
+
 describe("推特发帖门禁", () => {
   it("测试通过后生成草稿，未批准不能发帖", async () => {
     const slug = "tweet-draft";

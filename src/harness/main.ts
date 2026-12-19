@@ -119,6 +119,9 @@ export function replyToCeo(
       `对外动作：${executions
         .map((item) => {
           const fail = item!.status === "failed" ? `，原因：${item!.lastError || item!.message}，已重试 ${item!.retries ?? 0} 次` : "";
+          if (item!.status === "succeeded") {
+            return `${item!.action || item!.kind} 已成功${item!.url ? `，地址 ${item!.url}` : ""}`;
+          }
           return `${item!.action || item!.kind} ${item!.status}${fail}`;
         })
         .join("；")}`,
