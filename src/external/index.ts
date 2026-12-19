@@ -1,16 +1,17 @@
-export { channelStatus, deployMissing, adsMissing, quoteMissing, COMPANY_WORKER_NAME } from "./config";
+export { channelStatus, deployMissing, adsMissing, quoteMissing, twitterMissing, COMPANY_WORKER_NAME } from "./config";
 export type { ExternalEnv } from "./config";
 export { parseMoney } from "./limits";
 export { startPublicDeploy, pollPublicDeploy } from "./deploy";
 export { isWorkflowWriteDenied } from "./direct-deploy";
 export { executeAdSpend } from "./ads";
 export { executeExternalQuote } from "./quote";
+export { executeTweet } from "./twitter";
 export { PUBLIC_DEPLOY_WORKFLOW } from "./workflow";
 
 export type ExternalExecStatus = "idle" | "running" | "succeeded" | "failed";
 
 export interface ExternalExecution {
-  kind: "public_deploy" | "ad_spend" | "external_quote";
+  kind: "public_deploy" | "ad_spend" | "external_quote" | "social_post";
   status: ExternalExecStatus;
   executed: boolean;
   message: string;

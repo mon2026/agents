@@ -68,12 +68,18 @@ export function validateDecision(
     case "D2":
     case "D3":
     case "D4":
+    case "D6":
       if (stage !== "ceo-external" && stage !== "operate") {
         throw new GateError(`${input.id} 只能在 ceo-external 或 operate 阶段作出，当前阶段为 ${stage}`, 409);
       }
       if (input.outcome !== "批准") return;
-      if (input.id === "D2" && project.testVerdict !== "通过") {
-        throw new GateError(`测试结论为「${project.testVerdict}」，测试未通过不能批准公开上线`, 409);
+      if ((input.id === "D2" || input.id === "D6") && project.testVerdict !== "通过") {
+        throw new GateError(
+          input.id === "D2"
+            ? `测试结论为「${project.testVerdict}」，测试未通过不能批准公开上线`
+            : `测试结论为「${project.testVerdict}」，测试未通过不能批准推特发帖`,
+          409,
+        );
       }
       if ((input.id === "D3" || input.id === "D4") && !input.limit?.trim()) {
         throw new GateError(
@@ -97,6 +103,7 @@ export function stageAfterDecision(stage: Stage, d: DecisionInput): Stage {
     case "D2":
     case "D3":
     case "D4":
+    case "D6":
       return d.outcome === "批准" && stage === "ceo-external" ? "operate" : stage;
     case "D5":
       if (d.outcome === "停止") return "stopped";
@@ -169,6 +176,9 @@ export function checkExternalAction(
   if (kind === "public_deploy" && project.testVerdict !== "通过") {
     return { allowed: false, decision, reason: "测试未通过，不能公开部署" };
   }
+  if (kind === "social_post" && project.testVerdict !== "通过") {
+    return { allowed: false, decision, reason: "测试未通过，不能在推特发帖" };
+  }
   return { allowed: true, decision, reason: `CEO 已批准「${title}」（${decision}）` };
 }
 
@@ -185,9 +195,11 @@ export const MAX_ENGINEERING_RETRIES = 3;
 /** D2/D3/D4 执行失败后自动修正并重试的上限。 */
 export const MAX_EXTERNAL_RETRIES = 3;
 
-/** 仓库名、文件路径、工作流写入被拒这类问题可以自动修正后重试。 */
+/** 仓库名、文件路径、工作流写入被拒这类问题可以自动修正后重试。缺凭据要等 CEO 配置，不自动重试。 */
 export function canAutoFixExternal(reason: string): boolean {
-  if (/测试未通过|测试尚未完成|尚未批准|不能公开部署|超过.*预算|超过.*价格/.test(reason)) return false;
+  if (/测试未通过|测试尚未完成|尚未批准|不能公开部署|不能在推特发帖|超过.*预算|超过.*价格|缺少 X_ACCESS_TOKEN|没有可发布的草稿/.test(reason)) {
+    return false;
+  }
   return true;
 }
 
@@ -195,6 +207,7 @@ export interface PendingContext {
   engineeringStatus?: string;
   engineeringRetries?: number;
   testVerdict?: string;
+  tweetDraftReady?: boolean;
 }
 
 /** 研发多次失败后，需要 CEO 决定是否继续。 */
@@ -223,15 +236,23 @@ export function pendingCeoDecisions(
   if (stage === "ceo-external") {
     const engineeringDone = ctx?.engineeringStatus === "test-passed" && ctx?.testVerdict === "通过";
     if (!engineeringDone) return [];
-    return (["D2", "D3", "D4"] as const).filter((id) => !latest[id]);
+    const pending: DecisionId[] = (["D2", "D3", "D4"] as const).filter((id) => !latest[id]);
+    if (ctx?.tweetDraftReady && !latest.D6) pending.push("D6");
+    return pending;
   }
+  if (stage === "operate" && ctx?.tweetDraftReady && !latest.D6) return ["D6"];
   return [];
 }
 
-export function pendingContext(engineering: { status: string; retries?: number }, testVerdict: string): PendingContext {
+export function pendingContext(
+  engineering: { status: string; retries?: number },
+  testVerdict: string,
+  tweetDraftReady = false,
+): PendingContext {
   return {
     engineeringStatus: engineering.status,
     engineeringRetries: engineering.retries ?? 0,
     testVerdict,
+    tweetDraftReady,
   };
 }

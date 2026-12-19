@@ -54,6 +54,8 @@ describe("鉴权", () => {
     expect(js).toContain("oneClick: true");
     expect(js).toContain("confirm(`确认批准");
     expect(js).toContain("批准");
+    expect(html).toContain("推特发帖草稿");
+    expect(js).toContain("D6 是否在推特发帖");
   });
 
   it("health 不需要令牌，且不泄露令牌", async () => {
@@ -70,8 +72,9 @@ describe("鉴权", () => {
       cloudflareDeployConfigured: true,
       adsConfigured: true,
       quoteConfigured: true,
+      twitterConfigured: true,
     });
-    expect(JSON.stringify(r.body)).not.toMatch(/test-ceo-token|test-cursor-key|test-github-token|test-cf-token|test-ads-token|test-resend|test-stripe/);
+    expect(JSON.stringify(r.body)).not.toMatch(/test-ceo-token|test-cursor-key|test-github-token|test-x-token|test-cf-token|test-ads-token|test-resend|test-stripe/);
   });
 
   it("没有或错误的 CEO 令牌一律 401", async () => {
@@ -346,7 +349,7 @@ describe("研发流水线：建仓 → Cursor 写代码 → 内部预览", () =>
       cursorAgentUrl: expect.stringContaining("https://cursor.com/agents/bc-test-"),
     });
     expect(s.workspace["README.md"]).toContain(`GitHub https://github.com/mon2026/${slug}`);
-    expect(JSON.stringify(s)).not.toMatch(/test-cursor-key|test-github-token/);
+    expect(JSON.stringify(s)).not.toMatch(/test-cursor-key|test-github-token|test-x-token/);
 
     const calls = await outboundCalls();
     const create = calls.find((c) => c.method === "POST" && c.url.endsWith("/user/repos") && c.body?.name === slug)!;
@@ -586,5 +589,55 @@ describe("D2 公开部署失败回流", () => {
     expect(reply).toMatch(/CEO|重试|权限/);
     expect((await call(`/projects/${slug}/actions`, { body: { kind: "ad_spend" } })).status).toBe(403);
     expect((await call(`/projects/${slug}/actions`, { body: { kind: "external_quote" } })).status).toBe(403);
+  });
+});
+
+describe("推特发帖门禁", () => {
+  it("测试通过后生成草稿，未批准不能发帖", async () => {
+    const slug = "tweet-draft";
+    await readyForPublicDeploy(slug);
+    const s = await snapshot(slug);
+    expect(s.social.tweetDraft?.text).toBeTruthy();
+    expect(s.social.tweetDraft?.text).toContain("tweet-draft");
+    expect(s.pending).toContain("D6");
+    expect(s.workspace["handoffs/tweet-draft.md"]).toContain("未批准不得发布");
+    expect((await call(`/projects/${slug}/actions`, { body: { kind: "social_post" } })).status).toBe(403);
+    const calls = await outboundCalls();
+    expect(calls.some((c) => c.url.startsWith("https://api.x.com/"))).toBe(false);
+  });
+
+  it("批准 D6 后调用 X API 发帖并写回项目", async () => {
+    const slug = "tweet-ok";
+    await readyForPublicDeploy(slug);
+    expect((await snapshot(slug)).social.tweetDraft?.text).toBeTruthy();
+    expect((await decide(slug, { id: "D6", outcome: "批准", note: "同意发这条推特" })).status).toBe(200);
+    let s = await snapshot(slug);
+    for (let i = 0; i < 50 && s.executions.social_post.status !== "succeeded" && s.executions.social_post.status !== "failed"; i++) {
+      await new Promise((r) => setTimeout(r, 100));
+      s = await snapshot(slug);
+    }
+    expect(s.executions.social_post).toMatchObject({ status: "succeeded", executed: true });
+    expect(s.executions.social_post.url).toContain("https://x.com/i/web/status/");
+    const calls = await outboundCalls();
+    expect(calls.some((c) => c.method === "POST" && c.url === "https://api.x.com/2/tweets" && c.auth === "Bearer test-x-token")).toBe(true);
+  });
+
+  it("发帖失败后回炉 Planner，重试到上限后升级 CEO", async () => {
+    const slug = "tweet-fail";
+    await readyForPublicDeploy(slug);
+    expect((await decide(slug, { id: "D6", outcome: "批准", note: "同意发帖" })).status).toBe(200);
+    let s = await snapshot(slug);
+    for (let i = 0; i < 80; i++) {
+      s = await snapshot(slug);
+      if (s.project.job !== "running" && (s.executions.social_post.retries ?? 0) >= 3 && s.harness.plan.kind === "wait-ceo") break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    expect(s.executions.social_post.status).toBe("failed");
+    expect(s.executions.social_post.retries).toBe(3);
+    expect(s.project.lastError).toContain("推特发帖失败");
+    expect(s.plannerHistory.some((h) => (h.why + h.nextAction + h.progress).includes("失败"))).toBe(true);
+    expect(s.harness.plan.kind).toBe("wait-ceo");
+    const talk = await call(`/projects/${slug}/messages`, { body: { text: "推特发出去了吗" } });
+    expect(String(talk.body.reply ?? "")).toMatch(/失败/);
   });
 });

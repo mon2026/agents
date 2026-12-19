@@ -189,7 +189,7 @@ describe("对外动作门禁", () => {
   const ext = { stage: "ceo-external" as const, testVerdict: "未测试" as const };
 
   it("未批准一律拒绝", () => {
-    for (const kind of ["public_deploy", "ad_spend", "external_quote"] as const) {
+    for (const kind of ["public_deploy", "ad_spend", "external_quote", "social_post"] as const) {
       expect(checkExternalAction(ext, [d("D1", "做")], kind).allowed).toBe(false);
     }
   });
@@ -210,6 +210,12 @@ describe("对外动作门禁", () => {
   it("公开部署还要求测试通过", () => {
     expect(checkExternalAction(ext, [d("D2", "批准")], "public_deploy").allowed).toBe(false);
     expect(checkExternalAction({ ...ext, testVerdict: "通过" }, [d("D2", "批准")], "public_deploy").allowed).toBe(true);
+  });
+
+  it("推特发帖要 D6 批准且测试通过", () => {
+    expect(checkExternalAction({ ...ext, testVerdict: "通过" }, [d("D1", "做")], "social_post").allowed).toBe(false);
+    expect(checkExternalAction(ext, [d("D6", "批准")], "social_post").allowed).toBe(false);
+    expect(checkExternalAction({ ...ext, testVerdict: "通过" }, [d("D6", "批准")], "social_post").allowed).toBe(true);
   });
 
   it("撤回批准后重新拒绝", () => {

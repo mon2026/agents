@@ -36,7 +36,8 @@ describe("worker 注册表可扩展", () => {
     expect(MAIN_AGENT.prompt.length).toBeGreaterThan(20);
     expect(PLANNER_AGENT.prompt.length).toBeGreaterThan(20);
     const prompts = [MAIN_AGENT.prompt, PLANNER_AGENT.prompt, ...WORKERS.map((w) => w.prompt)].join("\n");
-    expect(prompts).not.toMatch(/test-ceo-token|test-cursor-key|test-github-token|DEEPSEEK_KEY|sk-/);
+    expect(prompts).not.toMatch(/test-ceo-token|test-cursor-key|test-github-token|test-x-token|DEEPSEEK_KEY|sk-/);
+    expect(workerById("marketing")!.tools).toContain("x-post");
   });
 
   it("每份交接物都归属已注册的 worker，planner 不写死角色名单", () => {

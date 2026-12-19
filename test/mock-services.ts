@@ -224,6 +224,12 @@ export async function mockServices(request: Request): Promise<Response> {
     }
   }
 
+  if (url.host === "api.x.com" && request.method === "POST" && url.pathname === "/2/tweets") {
+    const text = String((body as { text?: string }).text ?? "");
+    if (text.includes("tweet-fail")) return json({ title: "Unauthorized", detail: "mock tweet failed" }, 500);
+    return json({ data: { id: "tweet-1", text } });
+  }
+
   if (url.host === "ads.mock.test") {
     const payload = body as { budget?: number };
     if ((payload.budget ?? 0) > 500) return json({ error: "over budget" }, 400);

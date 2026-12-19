@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { executeAdSpend } from "../src/external/ads";
-import { adsMissing, deployMissing, quoteMissing } from "../src/external/config";
+import { adsMissing, deployMissing, quoteMissing, twitterMissing } from "../src/external/config";
 import { executeExternalQuote } from "../src/external/quote";
+import { executeTweet } from "../src/external/twitter";
 import { parseMoney } from "../src/external/limits";
 import { startPublicDeploy } from "../src/external/deploy";
 
@@ -29,6 +30,33 @@ describe("缺外部账号时明确失败", () => {
   it("列出报价缺少的发信和收款通道", () => {
     expect(quoteMissing({}).join("")).toContain("发信通道");
     expect(quoteMissing({}).join("")).toContain("收款通道");
+  });
+
+  it("列出推特发帖缺少的 X_ACCESS_TOKEN，并指向 developer.x.com", () => {
+    expect(twitterMissing({}).join("")).toContain("X_ACCESS_TOKEN");
+    expect(twitterMissing({}).join("")).toContain("developer.x.com");
+  });
+
+  it("没有 X_ACCESS_TOKEN 时拒绝发帖，并说明要在 Cloudflare dashboard 配置", async () => {
+    await expect(executeTweet({ env: {}, text: "草稿" })).rejects.toThrow("X_ACCESS_TOKEN");
+    await expect(executeTweet({ env: {}, text: "草稿" })).rejects.toThrow("Cloudflare dashboard");
+  });
+
+  it("有令牌时调用 X API v2 发帖", async () => {
+    const calls: { url: string; auth: string | null; body: unknown }[] = [];
+    const fetcher: typeof fetch = async (input, init) => {
+      calls.push({
+        url: String(input),
+        auth: new Headers(init?.headers).get("Authorization"),
+        body: JSON.parse(String(init?.body ?? "{}")),
+      });
+      return new Response(JSON.stringify({ data: { id: "99", text: "hello" } }), { status: 201 });
+    };
+    const result = await executeTweet({ env: { X_ACCESS_TOKEN: "secret-token" }, text: "hello", fetcher });
+    expect(result.tweetId).toBe("99");
+    expect(calls[0]?.url).toBe("https://api.x.com/2/tweets");
+    expect(calls[0]?.auth).toBe("Bearer secret-token");
+    expect(calls[0]?.body).toEqual({ text: "hello" });
   });
 
   it("没有广告接口时拒绝投放，不假装已花费", async () => {

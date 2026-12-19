@@ -58,7 +58,7 @@
 
     <div class="card chat-card">
       <h2>和 Main 对话</h2>
-      <p class="muted">Main 用大模型理解你的话，并结合项目状态、待批准事项和 Planner 的判断来回答。开发、上线、花钱、报价仍须在下方门禁表单里明确批准，对话不能代替门禁。</p>
+      <p class="muted">Main 用大模型理解你的话，并结合项目状态、待批准事项和 Planner 的判断来回答。开发、上线、花钱、报价、推特发帖仍须在下方门禁表单里明确批准，对话不能代替门禁。</p>
       <div class="chat-log" data-f="chat-log"></div>
       <form data-f="chat-form" class="chat-form">
         <textarea name="text" rows="3" maxlength="2000" required placeholder="例如：现在进展如何？还要我批什么？"></textarea>
@@ -89,7 +89,7 @@
 
     <div class="card gate" data-f="pending-card">
       <h2>等待 CEO 拍板</h2>
-      <p class="muted">每个待批事项点「批准」即可。没有你的明确批准，agent 不会开发、上线、花钱或对外报价。</p>
+      <p class="muted">每个待批事项点「批准」即可。没有你的明确批准，agent 不会开发、上线、花钱、对外报价或发推特。</p>
       <div data-f="decision-cards" class="decision-cards"></div>
       <p class="error" data-f="decision-error"></p>
     </div>
@@ -124,8 +124,14 @@
     </div>
 
     <div class="card">
+      <h2>推特发帖草稿</h2>
+      <p class="muted">市场与社交媒体运营用模型生成草稿。CEO 批准 D6 后才会调用 X API 发帖。未批准不能发帖。</p>
+      <div data-f="tweet-draft"></div>
+    </div>
+
+    <div class="card">
       <h2>对外动作门禁</h2>
-      <p class="muted">CEO 批准后，系统会真正执行对应动作：D2 公开部署到本项目 Worker，D3 在预算内投放，D4 在价格边界内对外报价。未批准不能执行。缺账号或接口时会明确失败，并写回项目记录。</p>
+      <p class="muted">CEO 批准后，系统会真正执行对应动作：D2 公开部署到本项目 Worker，D3 在预算内投放，D4 在价格边界内对外报价，D6 在推特发帖。未批准不能执行。缺账号或接口时会明确失败，并写回项目记录。</p>
       <div class="actions" data-f="actions"></div>
       <p class="muted" data-f="action-msg"></p>
       <ul class="facts" data-f="executions"></ul>
