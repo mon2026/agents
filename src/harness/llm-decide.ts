@@ -36,6 +36,19 @@ function textField(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
 }
 
+const PLAN_KINDS = new Set(["handoff", "wait-ceo", "engineering-start", "track", "wait-worker", "idle", "stopped"]);
+/** 模型常把阶段名或角色名误写成 kind。这些值可以归一到当前合法选项，但不能用来跳过门禁。 */
+const CONFUSED_KINDS = new Set([
+  "intake",
+  "feasibility",
+  "build",
+  "ceo-external",
+  "operate",
+  "planner",
+  "main",
+  "planner-agent",
+]);
+
 function planLabel(plan: Plan): string {
   if (plan.kind === "handoff") return `handoff key=${plan.key} worker=${plan.workerId} title=${plan.title}`;
   if (plan.kind === "wait-ceo") return `wait-ceo pending=${plan.pending.join(",")}`;
@@ -43,12 +56,7 @@ function planLabel(plan: Plan): string {
   return `${plan.kind} ${plan.report}`;
 }
 
-/** 把模型选出的下一步对回代码认定的合法选项。对不上就视为无效，交给规则兜底。 */
-export function matchLegalPlan(input: PlannerInput, raw: Record<string, unknown>): Plan | null {
-  const legal = legalPlans(input);
-  const kind = textField(raw.kind);
-  const key = textField(raw.key);
-  const workerId = textField(raw.workerId);
+function findLegalPlan(legal: Plan[], kind: string, key: string, workerId: string): Plan | null {
   return (
     legal.find((plan) => {
       if (plan.kind !== kind) return false;
@@ -57,6 +65,30 @@ export function matchLegalPlan(input: PlannerInput, raw: Record<string, unknown>
       return true;
     }) ?? null
   );
+}
+
+/**
+ * 把模型选出的下一步对回代码认定的合法选项。
+ * intake / planner 这类误写的 kind，若能唯一对上当前合法选项就归一；对不上则返回 null，由调用方重试。
+ * engineering-start 这类真实步骤名若当前不合法，不归一，避免把跳过门禁的输出收成合法决定。
+ */
+export function matchLegalPlan(input: PlannerInput, raw: Record<string, unknown>): Plan | null {
+  const legal = legalPlans(input);
+  const kind = textField(raw.kind).toLowerCase();
+  const key = textField(raw.key);
+  const workerId = textField(raw.workerId);
+  const exact = findLegalPlan(legal, kind, key, workerId);
+  if (exact) return exact;
+  if (PLAN_KINDS.has(kind) || !CONFUSED_KINDS.has(kind)) return null;
+
+  const byKey = legal.filter((plan) => plan.kind === "handoff" && plan.key === key);
+  if (byKey.length === 1) return byKey[0] ?? null;
+  const byWorker = legal.filter(
+    (plan) => (plan.kind === "handoff" || plan.kind === "track" || plan.kind === "wait-worker") && plan.workerId === workerId,
+  );
+  if (workerId && byWorker.length === 1) return byWorker[0] ?? null;
+  if (legal.length === 1) return legal[0] ?? null;
+  return null;
 }
 
 function ruleDecision(input: PlannerInput, ctx: { name: string; idea: string; job?: string; jobLabel?: string | null }): PlannerDecision {
@@ -83,37 +115,28 @@ function plannerContext(input: PlannerInput, ctx: { name: string; idea: string; 
     `测试结论：${input.testVerdict}`,
     `当前任务：${ctx.job === "running" ? ctx.jobLabel || "进行中" : "空闲"}`,
     `合法选项（只能选其中一个）：\n${legal.join("\n")}`,
+    "kind 只能是：handoff、wait-ceo、engineering-start、track、wait-worker、idle、stopped。",
+    "不要把阶段名 intake、feasibility、build 或角色名 planner 写成 kind。",
+    '示例 JSON：{"kind":"handoff","key":"idea-card","workerId":"product","requirements":"收成可验证的想法","goals":"写清给谁用","progress":"还没有交接物","nextAction":"派产品经理写想法卡","why":"intake 的第一份交接物还没写，前置已齐。"}',
     '输出 JSON：{"kind":"","key":"","workerId":"","requirements":"","goals":"","progress":"","nextAction":"","why":""}',
     "why 必须是你根据上述上下文做出的推理，不要复述本说明。",
   ].join("\n");
 }
 
-/** Planner 先让模型在合法选项里决策；模型失败或选出非法步骤时，回退到规则 planNext / explainPlan。 */
-export async function decidePlanner(
-  env: LlmEnv,
+function acceptPlannerOutput(
   input: PlannerInput,
   ctx: { name: string; idea: string; job?: string; jobLabel?: string | null },
-  fetcher: typeof fetch = fetch,
-): Promise<PlannerDecision> {
-  const fallback = ruleDecision(input, ctx);
-  const result = await completeChat(
-    env,
-    [
-      { role: "system", content: PLANNER_AGENT.prompt },
-      { role: "user", content: plannerContext(input, ctx) },
-    ],
-    fetcher,
-  );
-  if (!result) return fallback;
+  result: { text: string; source: DecisionSource; model: string },
+): PlannerDecision | null {
   const parsed = extractJson(result.text);
-  if (!parsed) return fallback;
+  if (!parsed) return null;
   const plan = matchLegalPlan(input, parsed);
   const why = textField(parsed.why);
   const requirements = textField(parsed.requirements);
   const goals = textField(parsed.goals);
   const progress = textField(parsed.progress);
   const nextAction = textField(parsed.nextAction);
-  if (!plan || !why || !requirements || !goals || !progress || !nextAction) return fallback;
+  if (!plan || !why || !requirements || !goals || !progress || !nextAction) return null;
 
   const rule = explainPlan(input, ctx);
   return {
@@ -135,6 +158,43 @@ export async function decidePlanner(
       model: result.model,
     },
   };
+}
+
+/** Planner 先让模型在合法选项里决策；输出非法时重试一次，仍失败才回退到规则 planNext / explainPlan。 */
+export async function decidePlanner(
+  env: LlmEnv,
+  input: PlannerInput,
+  ctx: { name: string; idea: string; job?: string; jobLabel?: string | null },
+  fetcher: typeof fetch = fetch,
+): Promise<PlannerDecision> {
+  const fallback = ruleDecision(input, ctx);
+  const context = plannerContext(input, ctx);
+  const ask = (user: string) =>
+    completeChat(
+      env,
+      [
+        { role: "system", content: PLANNER_AGENT.prompt },
+        { role: "user", content: user },
+      ],
+      fetcher,
+    );
+
+  const first = await ask(context);
+  if (first) {
+    const accepted = acceptPlannerOutput(input, ctx, first);
+    if (accepted) return accepted;
+  }
+
+  const retry = await ask(
+    [
+      context,
+      "上一次输出不能采用。请重新选择，并且 kind 必须是合法枚举之一，同时对应上面某一个合法选项。",
+      first ? `上一次输出：${first.text.slice(0, 800)}` : "上一次没有得到可用输出。",
+      "只输出一个 JSON 对象，不要输出其他文字。",
+    ].join("\n"),
+  );
+  if (!retry) return fallback;
+  return acceptPlannerOutput(input, ctx, retry) ?? fallback;
 }
 
 function pendingNotice(project: ProjectState, input: PlannerInput): string {
