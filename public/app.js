@@ -160,7 +160,7 @@ async function openProject(slug) {
   await loadProjects();
   clearTimeout(pollTimer);
   if (current.project.job === "running") pollTimer = setTimeout(() => openProject(slug), 2500);
-  else if (["creating-repo", "coding"].includes(current.engineering.status)) pollTimer = setTimeout(() => openProject(slug), 30000);
+  else if (["creating-repo", "coding", "committed"].includes(current.engineering.status)) pollTimer = setTimeout(() => openProject(slug), 30000);
 }
 
 function renderDetail() {
@@ -318,7 +318,9 @@ const ENG_LABEL = {
   "waiting-config": "等待配置",
   "creating-repo": "正在建立本项目独立仓库",
   coding: "Cursor 研发 agent 正在写代码（每 2 分钟同步一次）",
-  committed: "已提交代码，等待测试和内部预览部署",
+  committed: "PR 已开，等 CI 通过后由研发侧自动合并（每 2 分钟同步一次）",
+  testing: "已合并，等测试岗按验收标准实测并登记结论",
+  "test-passed": "测试通过，可以部署内部预览（公开上线仍须 CEO 批准 D2）",
   failed: "失败",
 };
 
@@ -339,6 +341,10 @@ function renderEngineering(f, project, eng) {
   if (eng.runStatus) facts.append(el("li", {}, `Cursor 运行状态：${eng.runStatus}`));
   if (eng.branch) facts.append(el("li", {}, `分支：${eng.branch}`));
   fact("代码 PR", eng.prUrl);
+  fact("已合并 PR", eng.mergedPrUrl);
+  if (eng.mergedAt) facts.append(el("li", {}, `合并时间：${fmtTime(eng.mergedAt)}`));
+  if (eng.fixRounds) facts.append(el("li", {}, `退回研发次数：${eng.fixRounds}`));
+  if (eng.testNote) facts.append(el("li", {}, `测试记录：${eng.testNote}`));
   fact("内部预览（非公开上线）", eng.deployUrl);
   if (eng.summary) facts.append(el("li", {}, `研发说明：${eng.summary}`));
 
@@ -353,19 +359,25 @@ function renderEngineering(f, project, eng) {
     }
   };
   const startForm = f("eng-start");
-  if (["creating-repo", "coding", "committed"].includes(eng.status) || project.stage === "stopped") startForm.remove();
+  if (["creating-repo", "coding", "committed", "testing", "test-passed"].includes(eng.status) || project.stage === "stopped") startForm.remove();
   else startForm.addEventListener("submit", (e) => {
     e.preventDefault();
     send({ op: "start", ...Object.fromEntries(new FormData(startForm)) });
   });
+  const testForm = f("eng-test");
+  if (eng.status !== "testing" || project.stage === "stopped") testForm.remove();
+  else testForm.addEventListener("submit", (e) => {
+    e.preventDefault();
+    send({ op: "record-test", ...Object.fromEntries(new FormData(testForm)) });
+  });
   const deployForm = f("eng-deploy");
-  if (eng.status !== "committed" || project.stage === "stopped") deployForm.remove();
+  if (eng.status !== "test-passed" || project.stage === "stopped") deployForm.remove();
   else deployForm.addEventListener("submit", (e) => {
     e.preventDefault();
     send({ op: "record-deploy", ...Object.fromEntries(new FormData(deployForm)) });
   });
   const refresh = f("eng-refresh");
-  if (eng.status !== "coding") refresh.remove();
+  if (eng.status !== "coding" && eng.status !== "committed") refresh.remove();
   else refresh.addEventListener("click", () => send({ op: "refresh" }));
 }
 

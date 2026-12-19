@@ -160,11 +160,16 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
   if (action === "engineering") {
     const op = str(body.op);
     if (op === "refresh") return fromResult(await stub.refreshEngineering());
-    if (op !== "start" && op !== "record-deploy") return error(400, "op 只能是 start、refresh 或 record-deploy");
-    // 建仓、调用 Cursor（产生费用）和登记部署都要 CEO 手动输入 slug 确认。
+    if (op !== "start" && op !== "record-test" && op !== "record-deploy") {
+      return error(400, "op 只能是 start、refresh、record-test 或 record-deploy");
+    }
+    // 建仓、调用 Cursor（产生费用）、登记测试结论和登记部署都要手动输入 slug 确认。
     if (str(body.confirm) !== slug) return error(400, "请输入本项目 slug 以确认");
     if (op === "start") {
       return fromResult(await stub.startEngineering({ repoUrl: str(body.repoUrl).slice(0, 200), repoName: str(body.repoName).slice(0, 100) }));
+    }
+    if (op === "record-test") {
+      return fromResult(await stub.recordTest({ verdict: str(body.verdict), note: str(body.note).slice(0, MAX_NOTE) }));
     }
     return fromResult(await stub.recordDeployment({ url: str(body.url).slice(0, 300), note: str(body.note).slice(0, MAX_NOTE) }));
   }

@@ -15,7 +15,9 @@ const ENGINEERING_LABEL: Record<EngineeringState["status"], string> = {
   "waiting-config": "等待配置",
   "creating-repo": "建仓中",
   coding: "Cursor 研发中",
-  committed: "已提交代码",
+  committed: "PR 已开，等 CI 通过后自动合并",
+  testing: "已合并，测试中",
+  "test-passed": "测试通过，可部署内部预览",
   failed: "失败",
 };
 
@@ -108,7 +110,8 @@ ${box(Boolean(latest.D1), "CEO 已决定做不做")}
 ${box(has("requirements-acceptance"), "需求与验收完成")}
 ${box(has("engineering-delivery"), "研发计划与交付说明草稿完成")}
 ${box(Boolean(e.repoUrl), "本项目独立 GitHub 仓库已建立")}
-${box(e.status === "committed", "Cursor 研发已提交最小可用代码（PR）")}
+${box(Boolean(e.mergedPrUrl), "Cursor 研发的 PR 已在 CI 通过后合并")}
+${box(e.status === "test-passed", "测试岗实测通过")}
 ${box(Boolean(e.deployUrl), "已部署到本项目独立 Worker 的内部预览")}
 ${box(p.testVerdict !== "未测试", "测试报告给出结论")}
 ${box(buildKeys.every((h) => has(h.key)), "运维、投放、销售准备材料完成")}
