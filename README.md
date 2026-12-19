@@ -32,14 +32,21 @@ intake → feasibility →（CEO 决定 D1）→ build → ceo-external →（CE
 build 阶段草稿齐（含需求与验收、研发计划）
   → 建本项目独立 GitHub 仓库（私有，带 README；用 GITHUB_TOKEN，或 CEO 先建好再在控制台填地址）
   → Cursor Cloud Agent 按需求写最小可用代码，在新分支提交并开 PR（用 CURSOR_API_KEY）
-  → 运维把代码部署到本项目自己的 Worker 内部预览（workers.dev + ACCESS_TOKEN 内部口令），在控制台登记地址
-  → 公开上线：仍须测试通过 + CEO 批准 D2
+  → 等 PR 的 CI 全部通过后，研发侧自动 squash 合并（产品仓库的 PR 不需要 CEO 批准；用 GITHUB_TOKEN）
+      CI 失败：不合并，退回 Cursor 在原 PR 分支上修复
+  → 测试岗按「第一期需求与验收」实测，在控制台登记结论
+      不通过：不部署，退回 Cursor 从最新 main 开新 PR 修复，修好后重新走 CI → 合并 → 测试
+  → 测试通过后，运维把代码部署到本项目自己的 Worker 内部预览（workers.dev + ACCESS_TOKEN 内部口令），在控制台登记地址
+  → 公开上线：仍须 CEO 批准 D2
 ```
 
 - build 阶段草稿全部完成后自动启动一次；配置不全时停在「等待配置」并写明缺什么，CEO 补好后在控制台「启动研发」重试。
 - 产品代码永远不写进公司系统仓库 `mon2026/agents`；一个仓库只能属于一个项目；同名仓库已存在时不抢用。
-- Cursor 的进度每 2 分钟同步一次（最多约 6 小时），控制台显示 Cursor agent 链接、分支和 PR。
-- 系统本身不部署产品，也不公开上线；内部预览登记不等于公开上线。启动研发和登记部署都要手动输入 slug 确认。
+- Cursor 的进度和 PR 的 CI 每 2 分钟同步一次（最多约 6 小时），控制台显示 Cursor agent 链接、分支、PR 和已合并的 PR。
+- 合并时带上 CI 检查过的提交 sha，PR 之后又有新提交时 GitHub 会拒绝合并，下次同步再检查；仓库没有任何 CI 检查时一直等待，不会合并。Cursor 研发 agent 自己不合并。
+- CI 失败和测试不通过一共最多退回研发 3 次，之后停在「失败」等人工处理。
+- 测试结论没登记「通过」之前不能登记内部预览部署。
+- 系统本身不部署产品，也不公开上线；内部预览登记不等于公开上线。启动研发、登记测试结论和登记部署都要手动输入 slug 确认。
 
 ### 项目隔离
 
@@ -88,7 +95,7 @@ npm run typecheck
 npm run check       # 类型检查 + 测试 + wrangler deploy --dry-run（只打包，不上传）
 ```
 
-测试覆盖：门禁规则、阶段推进、决定校验；鉴权；从提交想法到 D1 门禁的完整链路；D1 批准后 build 阶段 13 份草稿全部生成；未批准时对外动作被拒、批准后只登记不执行；项目之间互不影响；改方向后重做可行性；Workers AI 返回解析、DeepSeek 备用与模板回退；Notion 块转换与分批写入；研发流水线（D1 前拒绝、自动建仓、Cursor 开工与完成、仓库归属校验、Cursor 无权限时失败、内部预览登记）。GitHub、Cursor、DeepSeek 在测试里由 `test/mock-services.ts` 假服务代替，不会真的调用。
+测试覆盖：门禁规则、阶段推进、决定校验；鉴权；从提交想法到 D1 门禁的完整链路；D1 批准后 build 阶段 13 份草稿全部生成；未批准时对外动作被拒、批准后只登记不执行；项目之间互不影响；改方向后重做可行性；Workers AI 返回解析、DeepSeek 备用与模板回退；Notion 块转换与分批写入；研发流水线（D1 前拒绝、自动建仓、Cursor 开工与完成、CI 通过后自动合并、CI 失败退回原 PR 修复、测试不通过退回并开新 PR、测试通过前不能登记部署、仓库归属校验、Cursor 无权限时失败、内部预览登记）。GitHub、Cursor、DeepSeek 在测试里由 `test/mock-services.ts` 假服务代替，不会真的调用。
 
 ## 配置
 
@@ -100,7 +107,7 @@ npm run check       # 类型检查 + 测试 + wrangler deploy --dry-run（只打
 | `NOTION_TOKEN` | 密钥，可选 | Notion 内部集成令牌。不配置就不同步 |
 | `DEEPSEEK_KEY` | 密钥，可选 | Workers AI 不可用时写交接物的备用模型 |
 | `CURSOR_API_KEY` | 密钥，可选 | 研发写代码用的 Cursor API key（需要 Cloud Agents 权限） |
-| `GITHUB_TOKEN` | 密钥，可选 | 在 `GITHUB_OWNER` 名下建仓的令牌（fine-grained PAT 需 Administration 写、Contents 写）。不配置时由 CEO 建好仓库后在控制台填地址 |
+| `GITHUB_TOKEN` | 密钥，可选 | 在 `GITHUB_OWNER` 名下建仓的令牌（fine-grained PAT 需 Administration 写、Contents 写；自动合并还需 Pull requests 写、Checks 读）。不配置时由 CEO 建好仓库后在控制台填地址 |
 | `GITHUB_OWNER` | 变量 | 产品仓库所在 GitHub 账号，默认 `mon2026` |
 | `COMPANY_REPO` | 变量 | 公司系统仓库，产品代码禁止写入，默认 `mon2026/agents` |
 | `CURSOR_MODEL`、`DEEPSEEK_MODEL` | 变量，可选 | 覆盖默认模型 |
@@ -129,7 +136,7 @@ npm run check       # 类型检查 + 测试 + wrangler deploy --dry-run（只打
 | POST | `/api/projects/:slug/decisions` | CEO 决定 `{id, outcome, note, limit?, confirm: slug}` |
 | POST | `/api/projects/:slug/regenerate` | 重做某阶段交接物 `{stage, keys?}`，同样受门禁约束 |
 | POST | `/api/projects/:slug/actions` | 请求对外动作 `{kind: public_deploy \| ad_spend \| external_quote}`；未批准返回 403，批准也只登记 |
-| POST | `/api/projects/:slug/engineering` | 研发流水线：`{op: "start", confirm, repoUrl?, repoName?}` 启动或重试；`{op: "refresh"}` 立即同步 Cursor 进度；`{op: "record-deploy", confirm, url, note?}` 登记内部预览地址 |
+| POST | `/api/projects/:slug/engineering` | 研发流水线：`{op: "start", confirm, repoUrl?, repoName?}` 启动或重试；`{op: "refresh"}` 立即同步 Cursor 进度和 PR 的 CI；`{op: "record-test", confirm, verdict: "通过"|"不通过", note}` 测试岗登记结论（不通过即退回研发）；`{op: "record-deploy", confirm, url, note?}` 登记内部预览地址 |
 
 ## 代码结构
 

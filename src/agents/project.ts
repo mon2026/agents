@@ -31,6 +31,8 @@ import {
   GitHubClient,
   ServiceError,
   buildEngineeringPrompt,
+  buildFixPrompt,
+  parsePullUrl,
   parseProductRepo,
   validRepoName,
   type CursorRun,
@@ -63,6 +65,8 @@ const ENGINEERING_KEY = "engineering";
 const POLL_SECONDS = 120;
 /** 约 6 小时后仍未结束就停止轮询，转为失败，由 CEO 去 Cursor 查看。 */
 const MAX_POLLS = 180;
+/** CI 失败或测试不通过时自动退回研发的最多次数。 */
+const MAX_FIX_ROUNDS = 3;
 
 type GenerationStage = "intake" | "feasibility" | "build";
 
@@ -411,7 +415,9 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
       assertCanStartEngineering(this.state, this.decisions(), this.present());
       const current = this.engineering();
       if (current.status === "creating-repo" || current.status === "coding") throw new GateError("研发已在进行中", 409);
-      if (current.status === "committed") throw new GateError("研发已提交代码，请在产品仓库的 PR 里继续", 409);
+      if (current.status === "committed" || current.status === "testing" || current.status === "test-passed") {
+        throw new GateError("研发已提交代码，后续由合并、测试流程继续", 409);
+      }
 
       if (!this.env.CURSOR_API_KEY) return this.waitForConfig("公司 Worker 未配置 CURSOR_API_KEY（Secret）", auto);
 
@@ -477,24 +483,25 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
     }
   }
 
-  /** 定时轮询 Cursor 运行状态；结束前每次轮询后再排下一次。 */
+  /** 定时轮询：Cursor 写代码时查运行状态，PR 开出后查 CI 并在通过后合并。每次轮询后再排下一次。 */
   async pollEngineering() {
     await this.checkEngineering(true);
   }
 
   async refreshEngineering(): Promise<Result<EngineeringState>> {
     const eng = this.engineering();
-    if (eng.status !== "coding") return { ok: true, value: eng };
-    return { ok: true, value: await this.checkEngineering(false) };
+    if (eng.status !== "coding" && eng.status !== "committed") return { ok: true, value: eng };
+    const pending = (await this.listSchedules()).some((s) => s.callback === "pollEngineering");
+    return { ok: true, value: await this.checkEngineering(!pending) };
   }
 
   private async checkEngineering(scheduleNext: boolean): Promise<EngineeringState> {
     const eng = this.engineering();
-    if (eng.status !== "coding" || !eng.cursorAgentId) return eng;
+    if (!eng.cursorAgentId || (eng.status !== "coding" && eng.status !== "committed")) return eng;
     const polls = eng.polls + 1;
     const again = async (p: Partial<EngineeringState>) => {
       if (polls >= MAX_POLLS) {
-        const reason = "Cursor 研发长时间未结束，已停止跟踪；请到 Cursor 查看";
+        const reason = eng.status === "coding" ? "Cursor 研发长时间未结束，已停止跟踪；请到 Cursor 查看" : "PR 的 CI 长时间没有结果，已停止跟踪";
         this.log("engineering", "研发跟踪超时", reason);
         return this.saveEngineering({ ...p, status: "failed", reason, polls });
       }
@@ -504,37 +511,135 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
     if (!this.env.CURSOR_API_KEY) {
       return this.saveEngineering({ status: "failed", reason: "公司 Worker 的 CURSOR_API_KEY 已被移除，无法跟踪研发进度" });
     }
+    return eng.status === "coding" ? this.checkCursorRun(eng, polls, again) : this.checkPullRequest(eng, polls, again);
+  }
+
+  private async checkCursorRun(
+    eng: EngineeringState,
+    polls: number,
+    again: (p: Partial<EngineeringState>) => Promise<EngineeringState>,
+  ): Promise<EngineeringState> {
     let run: CursorRun;
     try {
-      const cursor = new CursorClient(this.env.CURSOR_API_KEY);
-      const agent = await cursor.getAgent(eng.cursorAgentId);
-      run = await cursor.getRun(eng.cursorAgentId, agent.latestRunId ?? eng.cursorRunId!);
+      const cursor = new CursorClient(this.env.CURSOR_API_KEY!);
+      const agent = await cursor.getAgent(eng.cursorAgentId!);
+      run = await cursor.getRun(eng.cursorAgentId!, agent.latestRunId ?? eng.cursorRunId!);
     } catch (err) {
       return again({ reason: `查询 Cursor 进度失败，稍后重试：${err instanceof Error ? err.message : String(err)}` });
     }
     const repoPath = eng.repoUrl?.replace(/^https:\/\//, "").toLowerCase();
-    const pushed = run.git?.branches?.find((b) => b.repoUrl.replace(/^https:\/\//, "").toLowerCase() === repoPath);
-    const progress = { cursorRunId: run.id, runStatus: run.status, branch: pushed?.branch ?? eng.branch, prUrl: pushed?.prUrl ?? eng.prUrl, reason: null };
+    const ours = (run.git?.branches ?? []).filter((b) => b.repoUrl.replace(/^https:\/\//, "").toLowerCase() === repoPath);
+    const open = ours.filter((b) => b.prUrl && b.prUrl !== eng.mergedPrUrl).at(-1);
+    const progress = {
+      cursorRunId: run.id,
+      runStatus: run.status,
+      branch: open?.branch ?? ours.at(-1)?.branch ?? eng.branch,
+      prUrl: open?.prUrl ?? (eng.prUrl !== eng.mergedPrUrl ? eng.prUrl : null),
+      reason: null,
+    };
     if (CURSOR_ACTIVE.has(run.status)) return again(progress);
 
     const summary = run.result?.slice(0, 2000) ?? null;
-    if (run.status === "FINISHED" && (progress.branch || progress.prUrl)) {
-      this.log("engineering", "Cursor 研发已提交代码", progress.prUrl ?? progress.branch ?? "");
-      return this.saveEngineering({ ...progress, status: "committed", summary, polls });
+    if (run.status === "FINISHED" && progress.prUrl) {
+      this.log("engineering", "Cursor 研发已提交代码，等 CI 通过后自动合并", progress.prUrl);
+      return again({ ...progress, status: "committed", summary, polls: 0 });
     }
-    const reason = run.status === "FINISHED" ? "Cursor 运行结束，但没有向本项目仓库推送代码" : `Cursor 运行结束：${run.status}`;
+    const reason =
+      run.status === "FINISHED" ? "Cursor 运行结束，但没有在本项目仓库开出新的 PR" : `Cursor 运行结束：${run.status}`;
     this.log("engineering", "研发未完成", reason);
     return this.saveEngineering({ ...progress, status: "failed", reason, summary, polls });
   }
 
+  /** 产品仓库的 PR 不需要 CEO 批准：CI 通过即由研发侧合并，然后交测试；CI 失败退回 Cursor 修复。 */
+  private async checkPullRequest(
+    eng: EngineeringState,
+    polls: number,
+    again: (p: Partial<EngineeringState>) => Promise<EngineeringState>,
+  ): Promise<EngineeringState> {
+    const pr = eng.prUrl ? parsePullUrl(eng.prUrl) : null;
+    if (!pr) return this.saveEngineering({ status: "failed", reason: "没有可合并的 PR 地址" });
+    if (!this.env.GITHUB_TOKEN) {
+      return again({ reason: "公司 Worker 未配置 GITHUB_TOKEN，无法检查 CI 和自动合并；配置后点「立即同步进度」" });
+    }
+    const gh = new GitHubClient(this.env.GITHUB_TOKEN);
+    try {
+      const info = await gh.getPull(pr.owner, pr.name, pr.number);
+      if (info.merged) return this.toTesting(eng, "PR 已被合并");
+      if (info.state !== "open") return this.saveEngineering({ status: "failed", reason: "PR 已被关闭且未合并" });
+      const ci = await gh.ci(pr.owner, pr.name, info.headSha);
+      if (ci.state === "pending") return again({ reason: null });
+      if (ci.state === "failed") return this.sendBack(eng, "ci", ci.failures.join("\n"));
+      await gh.merge(pr.owner, pr.name, pr.number, info.headSha, `${this.state.name}：${eng.prUrl}`);
+      return this.toTesting(eng, "CI 通过，研发侧已合并 PR");
+    } catch (err) {
+      return again({ reason: `检查或合并 PR 失败，稍后重试：${err instanceof Error ? err.message : String(err)}` });
+    }
+  }
+
+  private toTesting(eng: EngineeringState, why: string): EngineeringState {
+    this.log("engineering", why, eng.prUrl ?? "");
+    this.log("qa", "收到待测版本", "请按「第一期需求与验收」实测，并在控制台登记结论");
+    return this.saveEngineering({
+      status: "testing",
+      reason: null,
+      mergedPrUrl: eng.prUrl,
+      mergedAt: new Date().toISOString(),
+      testNote: null,
+    });
+  }
+
+  /** 退回研发：在同一个 Cursor agent 上追加一轮修复。退回次数有上限，超过就停下等人工。 */
+  private async sendBack(eng: EngineeringState, kind: "ci" | "qa", detail: string): Promise<EngineeringState> {
+    const label = kind === "ci" ? "CI 未通过" : "测试不通过";
+    if (eng.fixRounds >= MAX_FIX_ROUNDS) {
+      const reason = `${label}，且已退回研发 ${eng.fixRounds} 次，需要人工处理`;
+      this.log("engineering", "停止自动退回", reason);
+      return this.saveEngineering({ status: "failed", reason });
+    }
+    try {
+      const { run } = await new CursorClient(this.env.CURSOR_API_KEY!).followUp(eng.cursorAgentId!, buildFixPrompt(kind, detail));
+      this.log("engineering", `${label}，已退回研发修复`, detail.slice(0, 500));
+      await this.schedule(POLL_SECONDS, "pollEngineering");
+      return this.saveEngineering({
+        status: "coding",
+        reason: `${label}，第 ${eng.fixRounds + 1} 次退回修复`,
+        cursorRunId: run.id,
+        runStatus: run.status,
+        fixRounds: eng.fixRounds + 1,
+        polls: 0,
+      });
+    } catch (err) {
+      const reason = `${label}，退回研发失败：${err instanceof Error ? err.message : String(err)}`;
+      this.log("engineering", "退回研发失败", reason);
+      return this.saveEngineering({ status: "failed", reason });
+    }
+  }
+
+  /** 测试岗登记实测结论。通过才能部署内部预览；不通过退回研发。公开上线仍须 CEO 批准 D2。 */
+  async recordTest(input: { verdict: string; note: string }): Promise<Result<EngineeringState>> {
+    const eng = this.engineering();
+    if (this.state.stage === "stopped") return { ok: false, status: 409, error: "项目已停止" };
+    if (eng.status !== "testing") return { ok: false, status: 409, error: "现在没有待测的版本" };
+    if (input.verdict !== "通过" && input.verdict !== "不通过") return { ok: false, status: 400, error: "结论只能是「通过」或「不通过」" };
+    const note = input.note.trim();
+    if (!note) return { ok: false, status: 400, error: "必须写测试说明：测了哪些验收编号、结果如何" };
+    this.patch({ testVerdict: input.verdict });
+    this.log("qa", `测试结论：${input.verdict}`, note);
+    if (input.verdict === "通过") {
+      return { ok: true, value: this.saveEngineering({ status: "test-passed", reason: null, testNote: note }) };
+    }
+    this.saveEngineering({ testNote: note });
+    return { ok: true, value: await this.sendBack(this.engineering(), "qa", note) };
+  }
+
   /**
-   * 运维把代码部署到本项目独立 Worker 的内部预览后，在这里登记地址。
+   * 测试通过后，运维把代码部署到本项目独立 Worker 的内部预览，在这里登记地址。
    * 系统本身不部署；这不是公开上线，公开上线仍须 D2 批准且测试通过。
    */
   recordDeployment(input: { url: string; note?: string }): Result<EngineeringState> {
     const eng = this.engineering();
     if (this.state.stage === "stopped") return { ok: false, status: 409, error: "项目已停止" };
-    if (eng.status !== "committed") return { ok: false, status: 409, error: "研发还没有提交代码，不能登记部署" };
+    if (eng.status !== "test-passed") return { ok: false, status: 409, error: "测试还没有通过，不能部署内部预览" };
     let url: URL;
     try {
       url = new URL(input.url);

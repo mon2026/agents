@@ -30,17 +30,17 @@ export const ROLES: Record<RoleId, RoleDef> = {
   engineering: {
     id: "engineering",
     title: "研发",
-    duty: "按已批准需求写研发计划与交付说明（Workers AI 草稿）；CEO 批准开发后，在本项目独立 GitHub 仓库里由 Cursor Cloud Agent 写最小可用代码并开 PR。不部署、不公开上线。",
+    duty: "按已批准需求写研发计划与交付说明（Workers AI 草稿）；CEO 批准开发后，在本项目独立 GitHub 仓库里由 Cursor Cloud Agent 写最小可用代码并开 PR；产品仓库的 PR 不需要 CEO 批准，CI 通过后由研发侧合并，再交测试。不部署、不公开上线。",
   },
   qa: {
     id: "qa",
     title: "测试",
-    duty: "按验收清单给出测试计划与结论；没有在内部预览上实测过时，结论只能是未测试。",
+    duty: "研发 PR 合并后，按验收清单实测并在控制台登记结论；不通过就退回研发修复，通过后才能部署内部预览。没有实测过时结论只能是未测试。",
   },
   ops: {
     id: "ops",
     title: "运维",
-    duty: "准备 Cloudflare 发布检查单、环境与回滚说明；把代码部署到本项目独立 Worker 的内部预览并登记地址；未经 CEO 批准 D2 不公开上线。",
+    duty: "准备 Cloudflare 发布检查单、环境与回滚说明；测试通过后，把代码部署到本项目独立 Worker 的内部预览并登记地址；未经 CEO 批准 D2 不公开上线。",
   },
   growth: {
     id: "growth",
@@ -152,7 +152,7 @@ export const HANDOFFS: HandoffDef[] = [
     template: "test-report",
     dependsOn: ["requirements-acceptance", "engineering-delivery"],
     guidance:
-      "代码由 Cursor 研发 agent 提交、运维部署到内部预览之后才能实测。本草稿结论必须写「未测试（尚未在内部预览上实测），不得提交公开上线申请」。按验收编号写测试计划（主路径、失败路径、演示路径）。",
+      "流程：Cursor 研发 agent 开 PR → CI 通过后研发侧合并 → 测试岗按本计划实测并登记结论（不通过退回研发）→ 通过后才部署内部预览。本草稿结论必须写「未测试（代码合并后实测），不得提交公开上线申请」。按验收编号写测试计划（主路径、失败路径、演示路径）。",
   },
   {
     key: "release-checklist",
@@ -162,7 +162,7 @@ export const HANDOFFS: HandoffDef[] = [
     path: "handoffs/release-checklist.md",
     template: "release-checklist",
     dependsOn: ["engineering-delivery", "test-report"],
-    guidance: "Cloudflare Worker 名使用本项目 slug，与公司系统的 Worker 分开。分两步写：先部署到内部预览（workers.dev，带 ACCESS_TOKEN 内部口令，不算公开上线）；公开上线必须测试通过并经 CEO 批准 D2。所有勾选项保持未勾选。申请公开上线写「否」，因为测试未通过。",
+    guidance: "Cloudflare Worker 名使用本项目 slug，与公司系统的 Worker 分开。分两步写：测试通过后先部署到内部预览（workers.dev，带 ACCESS_TOKEN 内部口令，不算公开上线）；公开上线必须测试通过并经 CEO 批准 D2。所有勾选项保持未勾选。申请公开上线写「否」，因为测试未通过。",
   },
   {
     key: "environment-rollback",

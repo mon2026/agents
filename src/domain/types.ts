@@ -103,14 +103,20 @@ export interface ProjectState {
 
 /**
  * 研发流水线（CEO 批准开发后）：建本项目独立 GitHub 仓库 → Cursor Cloud Agent 写代码并开 PR →
- * 运维部署到本项目独立 Worker 的内部预览并登记地址。公开上线仍走 D2。
+ * CI 通过后研发侧自动合并（产品仓库 PR 不需要 CEO 批准）→ 测试岗实测并登记结论，不通过退回研发 →
+ * 测试通过后运维部署到本项目独立 Worker 的内部预览并登记地址。公开上线仍走 D2。
  */
 export type EngineeringStatus =
   | "not-started"
   | "waiting-config"
   | "creating-repo"
   | "coding"
+  /** PR 已开，等 CI 通过后自动合并。 */
   | "committed"
+  /** 已合并，等测试岗登记结论。 */
+  | "testing"
+  /** 测试通过，可以部署内部预览。 */
+  | "test-passed"
   | "failed";
 
 export interface EngineeringState {
@@ -127,6 +133,12 @@ export interface EngineeringState {
   prUrl: string | null;
   summary: string | null;
   polls: number;
+  /** 已合并的 PR；退回修复后只认新的 PR。 */
+  mergedPrUrl: string | null;
+  mergedAt: string | null;
+  /** CI 失败或测试不通过后退回研发的次数。 */
+  fixRounds: number;
+  testNote: string | null;
   /** 内部预览部署地址（非公开上线）。 */
   deployUrl: string | null;
   deployNote: string | null;
@@ -147,6 +159,10 @@ export const EMPTY_ENGINEERING: EngineeringState = {
   prUrl: null,
   summary: null,
   polls: 0,
+  mergedPrUrl: null,
+  mergedAt: null,
+  fixRounds: 0,
+  testNote: null,
   deployUrl: null,
   deployNote: null,
   deployedAt: null,

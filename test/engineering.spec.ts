@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { CursorClient, GitHubClient, ServiceError, buildEngineeringPrompt, parseProductRepo } from "../src/engineering";
+import { CursorClient, GitHubClient, ServiceError, buildEngineeringPrompt, ciVerdict, parseProductRepo, parsePullUrl } from "../src/engineering";
 import { GateError, assertCanStartEngineering } from "../src/domain/gates";
 import type { Decision, Handoff } from "../src/domain/types";
 
@@ -118,6 +118,26 @@ describe("Cursor Cloud Agents API", () => {
     expect(err.message).toContain(hint);
     expect(err.message).toContain("x_code");
     expect(err.message).not.toContain("cursor-secret");
+  });
+});
+
+describe("CI 结论与 PR 地址", () => {
+  const run = (name: string, status: string, conclusion: string | null) => ({ name, status, conclusion });
+
+  it("没有检查或还有检查没跑完时等待；全部成功才算通过", () => {
+    expect(ciVerdict([])).toEqual({ state: "pending" });
+    expect(ciVerdict([run("test", "completed", "success"), run("lint", "in_progress", null)])).toEqual({ state: "pending" });
+    expect(ciVerdict([run("test", "completed", "success"), run("docs", "completed", "skipped")])).toEqual({ state: "passed" });
+    expect(ciVerdict([run("test", "completed", "failure"), run("lint", "completed", "cancelled")])).toEqual({
+      state: "failed",
+      failures: ["test：failure", "lint：cancelled"],
+    });
+  });
+
+  it("只认 GitHub PR 地址", () => {
+    expect(parsePullUrl("https://github.com/mon2026/confucius-agent/pull/12")).toEqual({ owner: "mon2026", name: "confucius-agent", number: 12 });
+    expect(parsePullUrl("https://github.com/mon2026/x/issues/1")).toBeNull();
+    expect(parsePullUrl("https://evil.test/mon2026/x/pull/1")).toBeNull();
   });
 });
 

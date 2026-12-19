@@ -107,6 +107,52 @@ export class GitHubClient {
     const repo = (await res.json()) as { html_url: string; name: string; owner: { login: string } };
     return { owner: repo.owner.login, name: repo.name, url: repo.html_url };
   }
+
+  async getPull(owner: string, name: string, number: number): Promise<PullInfo> {
+    const res = await this.call("GET", `/repos/${owner}/${name}/pulls/${number}`);
+    if (!res.ok) throw new ServiceError(`GitHub 查询 PR 失败（${res.status}）：${await errorDetail(res)}`, 502);
+    const pr = (await res.json()) as { state: string; merged: boolean; head: { sha: string } };
+    return { state: pr.state, merged: pr.merged, headSha: pr.head.sha };
+  }
+
+  async ci(owner: string, name: string, sha: string): Promise<CiVerdict> {
+    const res = await this.call("GET", `/repos/${owner}/${name}/commits/${sha}/check-runs?per_page=100`);
+    if (!res.ok) throw new ServiceError(`GitHub 查询 CI 失败（${res.status}）：${await errorDetail(res)}`, 502);
+    const { check_runs } = (await res.json()) as { check_runs: { name: string; status: string; conclusion: string | null }[] };
+    return ciVerdict(check_runs);
+  }
+
+  /** squash 合并；带上 sha，保证合并的正是 CI 检查过的那次提交。 */
+  async merge(owner: string, name: string, number: number, sha: string, title: string): Promise<void> {
+    const res = await this.call("PUT", `/repos/${owner}/${name}/pulls/${number}/merge`, {
+      merge_method: "squash",
+      sha,
+      commit_title: title.slice(0, 200),
+    });
+    if (!res.ok) throw new ServiceError(`GitHub 合并 PR 失败（${res.status}）：${await errorDetail(res)}`, 502);
+  }
+}
+
+export interface PullInfo {
+  state: string;
+  merged: boolean;
+  headSha: string;
+}
+
+export type CiVerdict = { state: "pending" } | { state: "passed" } | { state: "failed"; failures: string[] };
+
+const CI_OK = new Set(["success", "neutral", "skipped"]);
+
+/** 汇总一个提交的 GitHub 检查结果。没有任何检查时视为还在等待。 */
+export function ciVerdict(runs: { name: string; status: string; conclusion: string | null }[]): CiVerdict {
+  if (!runs.length || runs.some((r) => r.status !== "completed")) return { state: "pending" };
+  const failures = runs.filter((r) => !CI_OK.has(r.conclusion ?? "")).map((r) => `${r.name}：${r.conclusion}`);
+  return failures.length ? { state: "failed", failures } : { state: "passed" };
+}
+
+export function parsePullUrl(url: string): { owner: string; name: string; number: number } | null {
+  const m = url.match(/^https:\/\/github\.com\/([^/]+)\/([^/]+)\/pull\/(\d+)$/);
+  return m ? { owner: m[1], name: m[2], number: Number(m[3]) } : null;
 }
 
 export interface CursorRun {
@@ -163,6 +209,11 @@ export class CursorClient {
     });
   }
 
+  /** 退回研发：在同一个 agent 上追加一轮。 */
+  followUp(agentId: string, prompt: string) {
+    return this.call<{ run: CursorRun }>("POST", `/v1/agents/${encodeURIComponent(agentId)}/runs`, { prompt: { text: prompt } });
+  }
+
   getAgent(id: string) {
     return this.call<CursorAgent>("GET", `/v1/agents/${encodeURIComponent(id)}`);
   }
@@ -208,7 +259,7 @@ export function buildEngineeringPrompt(project: Pick<ProjectState, "slug" | "nam
 
 # 交付
 
-- 在新分支提交，并开 PR 到 main。PR 描述用中文，逐条写清每个验收编号对应的实现和测试，以及还没做的部分。
+- 在新分支提交，并开 PR 到 main。PR 的 CI 通过后会由公司研发流程自动合并，然后交测试岗实测；不要自己合并。PR 描述用中文，逐条写清每个验收编号对应的实现和测试，以及还没做的部分。
 - 最后的回复用中文简要说明完成了什么、怎么测试、有哪些已知问题。
 
 # 本项目已有的交接物（Workers AI 草稿，供参考；与 CEO 想法原文冲突时以原文为准）
@@ -219,4 +270,16 @@ ${section(byKey, "requirements-acceptance", "第一期需求与验收")}
 
 ${section(byKey, "engineering-delivery", "研发计划与交付说明")}
 `;
+}
+
+/** 退回研发修复的任务书：CI 失败的 PR 还没合并，在原分支修；测试不通过时代码已在 main 上，要从最新 main 开新 PR。 */
+export function buildFixPrompt(kind: "ci" | "qa", detail: string): string {
+  const what = kind === "ci" ? `PR 的 CI 没有通过：\n${detail}` : `测试岗按验收清单实测不通过，测试说明：\n${detail}`;
+  return `${what}
+
+请修复：
+1. ${kind === "qa" ? "上一版已合并进 main。先拉取最新的 main，在新分支上修复，并开新的 PR 到 main。" : "在原来的 PR 分支上修复并推送，PR 会自动更新；不要另开 PR。"}
+2. 修复要覆盖上面每一条问题，并补上能复现问题的测试。
+3. 仍然遵守最初的全部要求：不写密钥、不部署、不自己合并、不说成已公开上线。
+4. 最后用中文说明改了什么、怎么验证。`;
 }

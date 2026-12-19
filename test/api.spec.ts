@@ -267,12 +267,44 @@ describe("研发流水线：建仓 → Cursor 写代码 → 内部预览", () =>
     expect((await engineering(slug, { op: "start" })).status).toBe(409);
   });
 
-  it("Cursor 完成后记录分支和 PR；登记内部预览不等于公开上线", async () => {
+  it("Cursor 开 PR 后等 CI 通过自动合并并交测试；测试不通过退回研发，新 PR 合并后才能测试通过", async () => {
     const slug = "eng-flow";
+    const refresh = async () => (await call(`/projects/${slug}/engineering`, { body: { op: "refresh" } })).body;
     expect((await engineering(slug, { op: "record-deploy", url: "https://x.workers.dev" })).status).toBe(409);
-    const r = await call(`/projects/${slug}/engineering`, { body: { op: "refresh" } });
-    expect(r.status).toBe(200);
-    expect(r.body).toMatchObject({ status: "committed", branch: "cursor/mvp", prUrl: `https://github.com/mon2026/${slug}/pull/1` });
+    expect((await engineering(slug, { op: "record-test", verdict: "通过", note: "x" })).status).toBe(409);
+    expect(await refresh()).toMatchObject({ status: "committed", branch: "cursor/mvp", prUrl: `https://github.com/mon2026/${slug}/pull/1` });
+
+    expect(await refresh()).toMatchObject({ status: "testing", mergedPrUrl: `https://github.com/mon2026/${slug}/pull/1` });
+    let calls = await outboundCalls();
+    const merge = calls.find((c) => c.method === "PUT" && c.url.endsWith(`/repos/mon2026/${slug}/pulls/1/merge`))!;
+    expect(merge.auth).toBe("Bearer test-github-token");
+    expect(merge.body).toMatchObject({ merge_method: "squash", sha: `sha-${slug}-0` });
+    expect(calls.some((c) => c.method === "PUT" && c.url.includes("mon2026/agents"))).toBe(false);
+    expect((await engineering(slug, { op: "record-deploy", url: "https://x.workers.dev" })).status).toBe(409);
+    let s = await snapshot(slug);
+    expect(s.audit.some((a) => a.actor === "qa" && a.event === "收到待测版本")).toBe(true);
+    expect(s.workspace["STATUS.md"]).toContain("[x] Cursor 研发的 PR 已在 CI 通过后合并");
+
+    expect((await engineering(slug, { op: "record-test", verdict: "差不多", note: "x" })).status).toBe(400);
+    expect((await engineering(slug, { op: "record-test", verdict: "不通过", note: " " })).status).toBe(400);
+    const back = await engineering(slug, { op: "record-test", verdict: "不通过", note: "A4：姓名和住址没有被拦截" });
+    expect(back.status).toBe(200);
+    expect(back.body).toMatchObject({ status: "coding", fixRounds: 1, testNote: "A4：姓名和住址没有被拦截" });
+    calls = await outboundCalls();
+    const fix = calls.filter((c) => c.method === "POST" && /\/v1\/agents\/[^/]+\/runs$/.test(c.url)).at(-1)!;
+    expect(fix.auth).toBe("Bearer test-cursor-key");
+    const fixPrompt = (fix.body!.prompt as { text: string }).text;
+    expect(fixPrompt).toContain("A4：姓名和住址没有被拦截");
+    expect(fixPrompt).toContain("开新的 PR");
+
+    expect(await refresh()).toMatchObject({ status: "committed", prUrl: `https://github.com/mon2026/${slug}/pull/2` });
+    expect(await refresh()).toMatchObject({ status: "testing", mergedPrUrl: `https://github.com/mon2026/${slug}/pull/2` });
+    expect((await engineering(slug, { op: "record-test", verdict: "通过", note: "A1–A4 实测通过" })).body).toMatchObject({
+      status: "test-passed",
+    });
+    s = await snapshot(slug);
+    expect(s.workspace["STATUS.md"]).toContain("[x] 测试岗实测通过");
+    expect(s.audit.some((a) => a.actor === "qa" && a.event === "测试结论：不通过")).toBe(true);
 
     expect((await call(`/projects/${slug}/engineering`, { body: { op: "record-deploy", url: "https://x.workers.dev", confirm: "other" } })).status).toBe(400);
     expect((await engineering(slug, { op: "record-deploy", url: "http://x.workers.dev" })).status).toBe(400);
@@ -280,11 +312,30 @@ describe("研发流水线：建仓 → Cursor 写代码 → 内部预览", () =>
     expect(d.status).toBe(200);
     expect(d.body.deployUrl).toBe(`https://${slug}.moncici.workers.dev`);
 
-    const s = await snapshot(slug);
-    expect(s.workspace["STATUS.md"]).toContain("内部预览");
-    expect(s.workspace["STATUS.md"]).toContain("[x] Cursor 研发已提交最小可用代码");
+    s = await snapshot(slug);
+    expect(s.workspace["STATUS.md"]).toContain("[x] 已部署到本项目独立 Worker 的内部预览");
     expect(s.audit.some((a) => a.event === "登记内部预览部署（非公开上线）")).toBe(true);
     expect((await call(`/projects/${slug}/actions`, { body: { kind: "public_deploy" } })).status).toBe(403);
+  });
+
+  it("CI 失败时不合并，退回研发在原 PR 上修复；修好后再自动合并", async () => {
+    const slug = "eng-ci-red";
+    await approvedProject(slug);
+    await waitForEngineering(slug, ["coding"]);
+    const refresh = async () => (await call(`/projects/${slug}/engineering`, { body: { op: "refresh" } })).body;
+    expect(await refresh()).toMatchObject({ status: "committed" });
+    expect(await refresh()).toMatchObject({ status: "coding", fixRounds: 1, reason: expect.stringContaining("CI 未通过") });
+    let calls = await outboundCalls();
+    expect(calls.some((c) => c.method === "PUT" && c.url.includes(`/repos/mon2026/${slug}/`))).toBe(false);
+    const fixPrompt = (calls.filter((c) => /\/v1\/agents\/[^/]+\/runs$/.test(c.url)).at(-1)!.body!.prompt as { text: string }).text;
+    expect(fixPrompt).toContain("test：failure");
+    expect(fixPrompt).toContain("不要另开 PR");
+
+    expect(await refresh()).toMatchObject({ status: "committed", prUrl: `https://github.com/mon2026/${slug}/pull/1` });
+    expect(await refresh()).toMatchObject({ status: "testing", mergedPrUrl: `https://github.com/mon2026/${slug}/pull/1` });
+    calls = await outboundCalls();
+    const merge = calls.find((c) => c.method === "PUT" && c.url.endsWith(`/repos/mon2026/${slug}/pulls/1/merge`))!;
+    expect(merge.body).toMatchObject({ sha: `sha-${slug}-1` });
   });
 
   it("仓库已存在时不抢用；CEO 只能指定公司账号下、不属于其他项目、不是公司系统的仓库", async () => {
