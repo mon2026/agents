@@ -1,0 +1,380 @@
+const STAGES = ["intake", "feasibility", "build", "ceo-external", "operate"];
+const STAGE_LABEL = {
+  intake: "登记",
+  feasibility: "可行性",
+  build: "开发准备",
+  "ceo-external": "对外决定",
+  operate: "运营",
+  stopped: "已停止",
+};
+const DECISIONS = {
+  D1: { title: "D1 是否开发", outcomes: ["做", "不做", "改方向", "只验证先不开发"] },
+  D2: { title: "D2 是否公开上线", outcomes: ["批准", "不批准"] },
+  D3: { title: "D3 是否花钱投放", outcomes: ["批准", "不批准"], limit: "批准预算上限" },
+  D4: { title: "D4 是否对外报价收款", outcomes: ["批准", "不批准"], limit: "价格或折扣边界" },
+  D5: { title: "D5 继续 / 转向 / 停止", outcomes: ["继续", "转向", "停止"] },
+};
+const ACTIONS = {
+  public_deploy: "在 Cloudflare 公开部署",
+  ad_spend: "花钱投放",
+  external_quote: "对外报价和收款",
+};
+const ROLE_LABEL = {
+  product: "产品经理",
+  research: "竞品调研",
+  monitor: "竞品长期监控",
+  engineering: "研发",
+  qa: "测试",
+  ops: "运维",
+  growth: "推广投放",
+  sales: "销售",
+  coordinator: "协调者",
+  ceo: "CEO",
+  system: "系统",
+};
+
+const $ = (sel, root = document) => root.querySelector(sel);
+const el = (tag, props = {}, ...children) => {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (k === "class") node.className = v;
+    else if (k.startsWith("on")) node.addEventListener(k.slice(2), v);
+    else node.setAttribute(k, v);
+  }
+  for (const c of children) node.append(c instanceof Node ? c : document.createTextNode(String(c)));
+  return node;
+};
+
+let token = sessionStorage.getItem("ceoToken") || "";
+let current = null;
+let selectedDoc = null;
+let pollTimer = null;
+let actionMsg = "";
+
+async function api(path, options = {}) {
+  const res = await fetch(`/api${path}`, {
+    ...options,
+    headers: {
+      Authorization: `Bearer ${token}`,
+      ...(options.body ? { "Content-Type": "application/json" } : {}),
+    },
+  });
+  const body = await res.json().catch(() => ({}));
+  if (res.status === 401) showLogin("令牌不正确");
+  if (!res.ok) throw new Error(body.error || `请求失败：${res.status}`);
+  return body;
+}
+
+function fmtTime(iso) {
+  return new Date(iso).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", hour12: false }) + "（北京时间）";
+}
+
+/** 只做安全子集的 Markdown 渲染：所有文本先转义，再按行套结构。 */
+function renderMarkdown(md) {
+  const esc = (s) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+  const inline = (s) => esc(s).replace(/`([^`]+)`/g, "<code>$1</code>").replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+  const out = [];
+  let list = null;
+  let table = null;
+  const flush = () => {
+    if (list) out.push(`<${list.tag}>${list.items.join("")}</${list.tag}>`), (list = null);
+    if (table) out.push(`<table>${table.join("")}</table>`), (table = null);
+  };
+  for (const line of md.split("\n")) {
+    let m;
+    if (line.startsWith("|")) {
+      if (/^\|\s*-{3}/.test(line)) continue;
+      if (list) flush();
+      table ??= [];
+      table.push(`<tr>${line.split("|").slice(1, -1).map((c) => `<td>${inline(c.trim())}</td>`).join("")}</tr>`);
+      continue;
+    }
+    if ((m = line.match(/^\s*(?:[-*]|\d+\.)\s+(.*)$/))) {
+      const tag = /^\s*\d+\./.test(line) ? "ol" : "ul";
+      if (table || (list && list.tag !== tag)) flush();
+      list ??= { tag, items: [] };
+      list.items.push(`<li>${inline(m[1].replace(/^\[( |x)\]\s*/i, (_, x) => (x.trim() ? "☑ " : "☐ ")))}</li>`);
+      continue;
+    }
+    flush();
+    if ((m = line.match(/^(#{1,4})\s+(.*)$/))) out.push(`<h${m[1].length}>${inline(m[2])}</h${m[1].length}>`);
+    else if ((m = line.match(/^>\s?(.*)$/))) out.push(`<blockquote>${inline(m[1])}</blockquote>`);
+    else if (/^-{3,}$/.test(line.trim())) out.push("<hr />");
+    else if (line.trim()) out.push(`<p>${inline(line)}</p>`);
+  }
+  flush();
+  return out.join("\n");
+}
+
+function showLogin(msg = "") {
+  $("#login").classList.remove("hidden");
+  $("#app").classList.add("hidden");
+  $("#logout").classList.add("hidden");
+  $("#login-error").textContent = msg;
+}
+
+async function showApp() {
+  $("#login").classList.add("hidden");
+  $("#app").classList.remove("hidden");
+  $("#logout").classList.remove("hidden");
+  await loadProjects();
+  const slug = location.hash.slice(1);
+  if (slug) await openProject(slug);
+}
+
+async function loadHealth() {
+  const h = await fetch("/api/health").then((r) => r.json()).catch(() => null);
+  const box = $("#health");
+  box.replaceChildren();
+  if (!h) return;
+  box.append(
+    el("span", {}, h.llm === "workers-ai" ? `模型：Workers AI` : "模型：模板模式（离线）"),
+    el("span", {}, h.notion ? "Notion：同步中" : "Notion：未配置"),
+  );
+}
+
+async function loadProjects() {
+  const list = await api("/projects");
+  const ul = $("#projects");
+  ul.replaceChildren();
+  if (!list.length) ul.append(el("li", { class: "muted" }, "暂无项目"));
+  for (const p of list) {
+    ul.append(
+      el(
+        "li",
+        { class: current?.project.slug === p.slug ? "active" : "", onclick: () => openProject(p.slug) },
+        el("span", {}, p.name),
+        el("span", { class: `badge stage-${p.stage}` }, STAGE_LABEL[p.stage] || p.stage),
+      ),
+    );
+  }
+}
+
+async function openProject(slug) {
+  if (current?.project.slug !== slug) (selectedDoc = null), (actionMsg = "");
+  location.hash = slug;
+  current = await api(`/projects/${slug}`);
+  renderDetail();
+  await loadProjects();
+  clearTimeout(pollTimer);
+  if (current.project.job === "running") pollTimer = setTimeout(() => openProject(slug), 2500);
+}
+
+function renderDetail() {
+  const { project, handoffs, pending, externalActions, audit, workspace } = current;
+  const root = $("#detail");
+  const frag = $("#detail-tpl").content.cloneNode(true);
+  const f = (name) => frag.querySelector(`[data-f="${name}"]`);
+
+  f("name").textContent = project.name;
+  f("slug").textContent = project.slug;
+  f("idea").textContent = `CEO 想法原文：${project.idea}`;
+
+  const stages = f("stages");
+  const idx = STAGES.indexOf(project.stage);
+  for (const [i, s] of STAGES.entries()) {
+    const cls = project.stage === "stopped" ? "" : i < idx ? "done" : i === idx ? "current" : "";
+    stages.append(el("li", { class: cls }, `${STAGE_LABEL[s]} · ${s}`));
+  }
+  if (project.stage === "stopped") stages.append(el("li", { class: "stopped" }, "已停止 · stopped"));
+
+  const job = f("job");
+  if (project.job === "running") {
+    job.textContent = `岗位工作中：${project.jobLabel || ""}（自动刷新）`;
+    job.className = "job running";
+  } else if (project.job === "error") {
+    job.textContent = `上次派工失败：${project.lastError}`;
+    job.className = "job error";
+  } else {
+    job.textContent = pending.length ? `等待 CEO 决定：${pending.map((p) => DECISIONS[p].title).join("、")}` : "";
+  }
+
+  renderDecisionForm(f, project, pending);
+  renderActions(f, externalActions);
+  renderRegen(f, project);
+  renderDocs(f, handoffs, workspace);
+
+  const auditList = f("audit");
+  for (const a of audit) {
+    auditList.append(
+      el("li", {}, el("time", {}, fmtTime(a.at)), `${ROLE_LABEL[a.actor] || a.actor}：${a.event}${a.detail ? ` — ${a.detail}` : ""}`),
+    );
+  }
+  root.replaceChildren(frag);
+}
+
+function renderDecisionForm(f, project, pending) {
+  const card = f("pending-card");
+  if (project.stage === "stopped") return card.remove();
+  if (!pending.length) {
+    card.classList.remove("gate");
+    card.querySelector("h2").textContent = "CEO 决定";
+  }
+  const form = f("decision-form");
+  const idSel = form.elements.id;
+  const outSel = form.elements.outcome;
+  const limitLabel = f("limit-label");
+  const order = [...pending, ...Object.keys(DECISIONS).filter((d) => !pending.includes(d))];
+  for (const id of order) idSel.append(el("option", { value: id }, `${DECISIONS[id].title}${pending.includes(id) ? "（待决定）" : ""}`));
+  const sync = () => {
+    const d = DECISIONS[idSel.value];
+    outSel.replaceChildren(...d.outcomes.map((o) => el("option", { value: o }, o)));
+    limitLabel.classList.toggle("hidden", !d.limit);
+    if (d.limit) f("limit-title").textContent = d.limit;
+  };
+  idSel.addEventListener("change", sync);
+  sync();
+  const errBox = f("decision-error");
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const data = Object.fromEntries(new FormData(form));
+    errBox.textContent = "";
+    try {
+      await api(`/projects/${project.slug}/decisions`, { method: "POST", body: JSON.stringify(data) });
+      actionMsg = "";
+      await openProject(project.slug);
+    } catch (err) {
+      errBox.textContent = err.message;
+    }
+  });
+}
+
+function renderActions(f, checks) {
+  const box = f("actions");
+  f("action-msg").textContent = actionMsg;
+  for (const [kind, title] of Object.entries(ACTIONS)) {
+    const c = checks[kind];
+    box.append(
+      el(
+        "div",
+        { class: `action ${c.allowed ? "allowed" : ""}` },
+        el("strong", {}, `${title}（${c.decision}）`),
+        el("p", {}, c.reason),
+        el(
+          "button",
+          {
+            type: "button",
+            class: "secondary",
+            onclick: async () => {
+              try {
+                const r = await api(`/projects/${current.project.slug}/actions`, {
+                  method: "POST",
+                  body: JSON.stringify({ kind }),
+                });
+                actionMsg = r.message;
+              } catch (err) {
+                actionMsg = `已拒绝：${err.message}`;
+              }
+              await openProject(current.project.slug);
+            },
+          },
+          "请求执行",
+        ),
+      ),
+    );
+  }
+}
+
+function renderRegen(f, project) {
+  const box = f("regen");
+  const running = project.job === "running";
+  const add = (label, stage) =>
+    box.append(
+      el(
+        "button",
+        {
+          type: "button",
+          class: "secondary",
+          ...(running ? { disabled: "" } : {}),
+          onclick: async () => {
+            try {
+              await api(`/projects/${project.slug}/regenerate`, { method: "POST", body: JSON.stringify({ stage }) });
+              actionMsg = "";
+            } catch (err) {
+              actionMsg = `重做被拒绝：${err.message}`;
+            }
+            await openProject(project.slug);
+          },
+        },
+        label,
+      ),
+    );
+  if (project.stage === "feasibility") add("重做可行性阶段", "feasibility");
+  if (["build", "ceo-external", "operate"].includes(project.stage)) add("重做 build 阶段草稿", "build");
+}
+
+function renderDocs(f, handoffs, workspace) {
+  const list = f("doc-list");
+  const view = f("doc-view");
+  const docs = [
+    { id: "README.md", title: "README", sub: "项目登记", content: workspace["README.md"] },
+    { id: "STATUS.md", title: "STATUS", sub: "阶段与阻塞", content: workspace["STATUS.md"] },
+    { id: "decisions/ceo-decisions.md", title: "CEO 决定记录", sub: "D1–D5", content: workspace["decisions/ceo-decisions.md"] },
+  ];
+  const show = (doc, li) => {
+    selectedDoc = doc.id;
+    list.querySelectorAll("li").forEach((n) => n.classList.remove("active"));
+    li.classList.add("active");
+    view.innerHTML = renderMarkdown(doc.content);
+  };
+  const addItem = (doc) => {
+    const li = el("li", {}, doc.title, el("small", {}, doc.sub));
+    li.addEventListener("click", () => show(doc, li));
+    list.append(li);
+    if (selectedDoc === doc.id) show(doc, li);
+  };
+  list.append(el("li", { class: "group" }, "项目"));
+  docs.forEach(addItem);
+  const byRole = new Map();
+  for (const h of handoffs) {
+    if (!byRole.has(h.role)) byRole.set(h.role, []);
+    byRole.get(h.role).push(h);
+  }
+  for (const [role, items] of byRole) {
+    list.append(el("li", { class: "group" }, ROLE_LABEL[role] || role));
+    for (const h of items) {
+      addItem({ id: h.path, title: h.title, sub: `${h.path} · ${h.source === "workers-ai" ? "AI" : "模板"}`, content: h.content });
+    }
+  }
+}
+
+$("#login-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  token = $("#token").value.trim();
+  sessionStorage.setItem("ceoToken", token);
+  try {
+    await showApp();
+  } catch (err) {
+    showLogin(err.message);
+  }
+});
+
+$("#logout").addEventListener("click", () => {
+  sessionStorage.removeItem("ceoToken");
+  token = "";
+  showLogin();
+});
+
+$("#idea-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const form = e.target;
+  const data = Object.fromEntries(new FormData(form));
+  if (!data.slug) delete data.slug;
+  $("#idea-error").textContent = "";
+  try {
+    const p = await api("/projects", { method: "POST", body: JSON.stringify(data) });
+    form.reset();
+    await openProject(p.slug);
+  } catch (err) {
+    $("#idea-error").textContent = err.message;
+  }
+});
+
+window.addEventListener("hashchange", () => {
+  const slug = location.hash.slice(1);
+  if (slug && slug !== current?.project.slug) openProject(slug).catch(() => {});
+});
+
+loadHealth();
+if (token) showApp().catch((err) => showLogin(err.message));
+else showLogin();

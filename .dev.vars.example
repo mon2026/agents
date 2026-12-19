@@ -1,0 +1,6 @@
+# 复制为 .dev.vars 后再改。.dev.vars 已被 .gitignore 忽略，不要提交。
+# CEO 控制台令牌：控制台和所有 /api 接口都要它。本地可随便设；部署时用 wrangler secret put CEO_TOKEN。
+CEO_TOKEN=change-me-local-token
+
+# 可选：配置后把交接物同步到 Notion「虚拟软件公司」总页下的项目页。不配置时照常运行。
+# NOTION_TOKEN=
