@@ -17,7 +17,7 @@ intake → feasibility →（CEO 决定 D1）→ build → ceo-external →（CE
                           └ 不做 / D5 停止 → stopped
 ```
 
-运行在 Cloudflare Workers 上，用 [Cloudflare Agents SDK](https://developers.cloudflare.com/agents/)（`agents` 包）实现。各 worker 写交接文档先用 Workers AI，Workers AI 额度用完或调用失败时改用 DeepSeek（可选）；CEO 批准开发后，研发用 Cursor Cloud Agents 在本项目独立 GitHub 仓库里写代码。产品仓库的 PR 在 CI 通过后自动合并并交给测试；测试不通过退回研发。
+运行在 Cloudflare Workers 上，用 [Cloudflare Agents SDK](https://developers.cloudflare.com/agents/)（`agents` 包）实现。Main、Planner 和各 worker 的决策都先走大模型：Workers AI（`@cf/meta/llama-3.3-70b-instruct-fp8-fast`）优先，失败时改用 DeepSeek（`deepseek-chat`），再失败才回退到原有规则逻辑。每个 agent 有自己的系统提示词，决策由模型在提示词和当前上下文上推理得出。CEO 门禁仍由代码强制，模型只做理解和表达，不能绕过公开部署、投放、报价收款的判定。CEO 批准开发后，研发用 Cursor Cloud Agents 在本项目独立 GitHub 仓库里写代码。产品仓库的 PR 在 CI 通过后自动合并并交给测试；测试不通过退回研发。
 
 需求来源：Project 资料库中的《通用公司框架》《想法启动流程》《虚拟软件公司落地说明》与 `docs/company/templates/`（模板已复制到本仓库 `templates/`）。
 
@@ -31,15 +31,15 @@ intake → feasibility →（CEO 决定 D1）→ build → ceo-external →（CE
 | build（D1=做 之后） | 需求与验收；研发计划与交付说明；测试计划与报告；发布检查单、环境与回滚；投放计划、素材草稿、预算申请；销售手册、演示脚本、报价草稿、线索表；首份竞品周报；市场与社交媒体计划、内容草稿 | 产品经理、研发、测试、运维、推广投放、销售、竞品长期监控、市场与社交媒体运营 |
 | 门禁 D2/D3/D4 | CEO 分别决定：是否公开上线、是否花钱投放、是否对外报价收款 | CEO（Main 停下等待） |
 
-- **Main** 只和 CEO 沟通：接收想法、汇报进展、在需要批准时停下来。不派工、不写交接物。
-- **Planner** 根据需求、目标、当前进展和交接物依赖，决定下一步找哪个 worker，并跟踪进度。
-- **Worker** 在 `src/harness/registry.ts` 注册，每人有自己的提示词和工具，定位是该领域专家。
+- **Main** 只和 CEO 沟通：用自己的系统提示词理解 CEO 的话，结合项目状态和待批准事项作答。不派工、不写交接物。门禁决定仍由代码校验并记录，回复文案由模型生成。
+- **Planner** 根据需求、目标、当前进展、交接物状态和门禁状态，用模型决定下一步找哪个 worker，并写出推理。模型只能从代码算出的合法选项里选；选了非法步骤就回退到规则。
+- **Worker** 在 `src/harness/registry.ts` 注册，每人有自己的提示词和工具。写交接物或开工、登记结论、执行对外动作前，先用自己的提示词做决策。
 - 每份交接物页眉都写本项目的 slug 和名称，并标「草稿，未经 CEO 批准不得对外使用」。
 - 每份交接物在页眉和控制台里都标明实际用的模型（Workers AI、DeepSeek 备用或模板占位）。
 - 控制台「Harness 分工」展示 Main、Planner 和各 worker 当前在干什么。
-- 控制台「和 Main 对话」按项目保存。CEO 发消息后，Main 回复进展、待批准事项和下一步。对话不能代替门禁。
-- 控制台「Planner 决策过程」展示需求、目标、当前进展、下一步找哪个 worker 以及为什么，历史决策可点开。
-- 控制台「Planner 调用 worker」按时间列出每次调用：谁、输入、产出、成功或失败，可点开看详情。
+- 控制台「和 Main 对话」按项目保存。CEO 发消息后，Main 用模型回答进展、待批准事项和下一步。对话不能代替门禁。
+- 控制台「Planner 决策过程」展示当时保存的推理：通道、需求、目标、当前进展、下一步以及为什么。历史决策可点开。
+- 控制台「Planner 调用 worker」按时间列出每次调用：谁、决策、输入、产出、成功或失败，可点开看详情。
 
 ### 怎样新增一个 worker 角色
 
@@ -106,7 +106,7 @@ npm run dev                       # 离线模式：http://localhost:8787
 
 `npm run dev` 使用 `wrangler.jsonc` 里的 `offline` 环境（没有 AI 绑定）。启动时 wrangler 会提示 `"ai" exists at the top level, but not on "env.offline"`，这是有意的，可以忽略。
 
-Workers AI 调用失败（未登录、额度用完、模型不可用）时，如果配置了 `DEEPSEEK_KEY`，该份交接物改用 DeepSeek 生成；DeepSeek 也失败或没配置时回退为模板占位稿。每次的实际模型和失败原因都写进审计记录，流程不中断。换模型改 `wrangler.jsonc` 的 `AI_MODEL`，DeepSeek 模型可用变量 `DEEPSEEK_MODEL` 覆盖（默认 `deepseek-chat`）。
+Main 回复、Planner 决策、worker 决策和交接物生成走同一条回退链：先用 Workers AI；调用失败（未登录、额度用完、模型不可用）且配置了 `DEEPSEEK_KEY` 时改用 DeepSeek；DeepSeek 也失败或没配置时，决策回退到原有规则逻辑，交接物回退为模板占位稿。每次的实际通道和模型都写进审计记录或决策记录，流程不中断。规则逻辑保留为最后一级兜底。换模型改 `wrangler.jsonc` 的 `AI_MODEL`，DeepSeek 模型可用变量 `DEEPSEEK_MODEL` 覆盖（默认 `deepseek-chat`）。提示词里不放任何密钥。
 
 ## 测试
 

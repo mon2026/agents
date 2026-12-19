@@ -28,16 +28,16 @@ import {
   type WorkerInvocation,
 } from "../domain/types";
 import { replyToCeo, reportToCeo, type CeoReport, type ChatMessage } from "../harness/main";
+import { composeMainReply, decidePlanner, decideWorker } from "../harness/llm-decide";
 import {
   describeHarness,
   explainPlan,
-  planNext,
   type HarnessView,
   type PlannerDecisionRecord,
   type PlannerInput,
   type PlannerReasoning,
 } from "../harness/planner";
-import { workerTitle } from "../harness/registry";
+import { workerById, workerTitle } from "../harness/registry";
 import {
   CURSOR_ACTIVE,
   CursorClient,
@@ -282,19 +282,45 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
     }));
   }
 
-  private recordPlannerDecision(forceKeys?: string[] | null) {
-    const reasoning = explainPlan(this.plannerInput(forceKeys), {
-      name: this.state.name,
-      idea: this.state.idea,
-      job: "idle",
-      jobLabel: null,
-    });
+  private recordPlannerDecision(reasoning: PlannerReasoning) {
     this.sql`INSERT INTO planner_decisions (at, body) VALUES (${new Date().toISOString()}, ${JSON.stringify(reasoning)})`;
     const extra = this.sql<{ n: number }>`SELECT COUNT(*) AS n FROM planner_decisions`[0]?.n ?? 0;
     if (extra > MAX_TRACE) {
       this.sql`DELETE FROM planner_decisions WHERE seq IN (SELECT seq FROM planner_decisions ORDER BY seq ASC LIMIT ${extra - MAX_TRACE})`;
     }
     return reasoning;
+  }
+
+  private latestPlannerReasoning(input: PlannerInput): PlannerReasoning {
+    const latest = this.plannerHistory().at(-1);
+    if (latest) {
+      const { seq: _seq, at: _at, ...reasoning } = latest;
+      return reasoning;
+    }
+    return {
+      ...explainPlan(input, {
+        name: this.state.name,
+        idea: this.state.idea,
+        job: this.state.job,
+        jobLabel: this.state.jobLabel,
+      }),
+      source: "rule-fallback",
+      model: null,
+    };
+  }
+
+  private async mainReply(ceoText?: string, project = { ...EMPTY, ...this.state }): Promise<string> {
+    const input = this.plannerInput();
+    const composed = await composeMainReply(
+      this.env,
+      project,
+      input,
+      ceoText,
+      this.messages(),
+      this.latestPlannerReasoning(input),
+    );
+    this.log("main", "回复通道", `${composed.source}${composed.model ? `（${composed.model}）` : ""}`);
+    return composed.text;
   }
 
   private invocations(): WorkerInvocation[] {
@@ -404,12 +430,7 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
         harness: describeHarness(project, input),
         ceoReport: reportToCeo(project, input),
         messages: this.messages(),
-        plannerReasoning: explainPlan(input, {
-          name: project.name,
-          idea: project.idea,
-          job: project.job,
-          jobLabel: project.jobLabel,
-        }),
+        plannerReasoning: this.latestPlannerReasoning(input),
         plannerHistory: this.plannerHistory(),
         invocations: this.invocations(),
       },
@@ -447,19 +468,19 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
     this.log("ceo", "提交想法", input.idea);
     this.log("main", "接收想法并登记独立项目", `slug=${input.slug}；GitHub、Cloudflare 待建；Notion ${notionEnabled(this.env) ? "将同步" : "未配置"}`);
     this.addMessage("ceo", `提交想法：${input.idea}`);
-    this.addMessage("main", replyToCeo(this.state, this.plannerInput()));
+    this.addMessage("main", await this.mainReply());
     await this.kickPlanner();
     return { ok: true, value: this.state };
   }
 
   /** CEO 在控制台和 Main 对话。只汇报，不派工，不代替门禁。 */
-  talkToMain(text: string): Result<{ messages: ChatMessage[]; reply: string }> {
+  async talkToMain(text: string): Promise<Result<{ messages: ChatMessage[]; reply: string }>> {
     if (!this.state.slug) return { ok: false, status: 404, error: "项目不存在" };
     const trimmed = text.trim();
     if (!trimmed) return { ok: false, status: 400, error: "消息不能为空" };
     if (trimmed.length > MAX_CHAT) return { ok: false, status: 400, error: `消息最多 ${MAX_CHAT} 字` };
     this.addMessage("ceo", trimmed);
-    const reply = replyToCeo({ ...EMPTY, ...this.state }, this.plannerInput(), trimmed);
+    const reply = await this.mainReply(trimmed);
     this.addMessage("main", reply);
     this.log("ceo", "向 Main 发消息", trimmed.slice(0, 200));
     this.log("main", "回复 CEO", reply.slice(0, 200));
@@ -482,13 +503,23 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
           const pending = pendingCeoDecisions(this.state.stage, this.present(), this.decisions());
           if (pending.length) this.log("main", "停下来等 CEO 批准", pending.join("、"));
           else this.log("main", "向 CEO 汇报进展", "指定交接物已重做");
-          this.addMessage("main", replyToCeo({ ...EMPTY, ...this.state, job: "idle", jobLabel: null }, this.plannerInput()));
+          this.addMessage("main", await this.mainReply(undefined, { ...EMPTY, ...this.state, job: "idle", jobLabel: null }));
           return;
         }
-        const reasoning = this.recordPlannerDecision(remaining);
-        const plan = planNext(this.plannerInput(remaining));
+        const decided = await decidePlanner(this.env, this.plannerInput(remaining), {
+          name: this.state.name,
+          idea: this.state.idea,
+          job: "idle",
+          jobLabel: null,
+        });
+        const reasoning = this.recordPlannerDecision(decided.reasoning);
+        const plan = decided.plan;
         this.log("planner", "决定下一步", plan.kind === "handoff" ? `${plan.workerId} · ${plan.title}` : plan.kind);
-        this.log("planner", "决策依据", `${reasoning.why}｜下一步：${reasoning.nextAction}`);
+        this.log(
+          "planner",
+          "决策依据",
+          `${reasoning.source ?? "rule-fallback"}${reasoning.model ? `（${reasoning.model}）` : ""}｜${reasoning.why}｜下一步：${reasoning.nextAction}`,
+        );
 
         if (plan.kind === "handoff") {
           const def = HANDOFF_BY_KEY.get(plan.key);
@@ -509,14 +540,14 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
           await this.startEngineering({}, true);
           const pending = pendingCeoDecisions(this.state.stage, this.present(), this.decisions());
           if (pending.length) this.log("main", "停下来等 CEO 批准", pending.join("、"));
-          this.addMessage("main", replyToCeo({ ...EMPTY, ...this.state, job: "idle", jobLabel: null }, this.plannerInput()));
+          this.addMessage("main", await this.mainReply(undefined, { ...EMPTY, ...this.state, job: "idle", jobLabel: null }));
           return;
         }
 
         this.patch({ job: "idle", jobLabel: null, currentWorker: null });
         if (plan.kind === "wait-ceo") this.log("main", "停下来等 CEO 批准", plan.pending.join("、"));
         else this.log("main", "向 CEO 汇报进展", plan.kind === "track" || plan.kind === "wait-worker" ? plan.activity : plan.report);
-        this.addMessage("main", replyToCeo({ ...EMPTY, ...this.state }, this.plannerInput()));
+        this.addMessage("main", await this.mainReply());
         return;
       }
       throw new Error("Planner 循环次数过多，已停止");
@@ -548,7 +579,12 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
       decisions.length ? `CEO 决定：${decisions.map((d) => `${d.id} ${d.outcome}`).join("；")}` : "CEO 决定：无",
       `写作要求：${def.guidance}`,
     ].join("\n");
-    const seq = this.startInvocation(def.role, def.title, inputText);
+    const workerDecision = await decideWorker(this.env, workerById(def.role), def.title, inputText);
+    const seq = this.startInvocation(
+      def.role,
+      def.title,
+      `${inputText}\n决策（${workerDecision.source}${workerDecision.model ? ` / ${workerDecision.model}` : ""}）：${workerDecision.decision}`,
+    );
     try {
       const gen = await generateHandoff(this.env, def, {
         slug: this.state.slug,
@@ -645,6 +681,7 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
         await this.queue("runExternalAction", { kind, note: decision.note, recipient: "", amount: "" });
       }
       if (notionEnabled(this.env)) await this.queue("syncDecisionsToNotion", {});
+      this.addMessage("main", await this.mainReply(`我已记录决定 ${decision.id}：${decision.outcome}`));
       return { ok: true, value: this.state };
     } catch (err) {
       return fail(err);
@@ -682,6 +719,14 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
       this.log("main", `拒绝对外动作：${title}`, check.reason);
       return { ok: false, status: 403, error: check.reason };
     }
+    const role = input.kind === "public_deploy" ? "ops" : input.kind === "ad_spend" ? "growth" : "sales";
+    const workerDecision = await decideWorker(
+      this.env,
+      workerById(role),
+      title,
+      `门禁已由代码判定允许。CEO 原文：${input.note ?? ""}。模型不能改变这个判定。`,
+    );
+    this.log(role, "执行前决策", `${workerDecision.source}｜${workerDecision.decision.slice(0, 300)}`);
     const execution = await this.executeExternal(input.kind, input);
     if (execution.status === "failed") return { ok: false, status: 409, error: execution.message };
     return { ok: true, value: { check, executed: execution.executed, message: execution.message, execution } };
@@ -694,6 +739,14 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
       this.log("main", `拒绝对外动作：${EXTERNAL_ACTION_TITLES[payload.kind]}`, check.reason);
       return;
     }
+    const role = payload.kind === "public_deploy" ? "ops" : payload.kind === "ad_spend" ? "growth" : "sales";
+    const workerDecision = await decideWorker(
+      this.env,
+      workerById(role),
+      EXTERNAL_ACTION_TITLES[payload.kind],
+      `门禁已由代码判定允许。CEO 原文：${payload.note ?? ""}。模型不能改变这个判定。`,
+    );
+    this.log(role, "执行前决策", `${workerDecision.source}｜${workerDecision.decision.slice(0, 300)}`);
     await this.executeExternal(payload.kind, payload);
   }
 
@@ -832,6 +885,13 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
     try {
       if (!auto && this.state.job === "running") throw new GateError("岗位还在工作，请等本轮交接物完成", 409);
       assertCanStartEngineering(this.state, this.decisions(), this.present());
+      const workerDecision = await decideWorker(
+        this.env,
+        workerById("engineering"),
+        "建仓并让 Cursor 写代码",
+        `项目：${this.state.name}（${this.state.slug}）\nCEO 想法：${this.state.idea}\n门禁已由代码确认可以开工。模型不能跳过门禁。`,
+      );
+      this.log("engineering", "开工前决策", `${workerDecision.source}｜${workerDecision.decision.slice(0, 300)}`);
       const current = this.engineering();
       if (current.status === "creating-repo" || current.status === "coding") throw new GateError("研发已在进行中", 409);
       if (current.status === "committed" || current.status === "testing" || current.status === "test-passed") {
@@ -1057,8 +1117,14 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
     if (input.verdict !== "通过" && input.verdict !== "不通过") return { ok: false, status: 400, error: "结论只能是「通过」或「不通过」" };
     const note = input.note.trim();
     if (!note) return { ok: false, status: 400, error: "必须写测试说明：测了哪些验收编号、结果如何" };
+    const workerDecision = await decideWorker(
+      this.env,
+      workerById("qa"),
+      "登记测试结论",
+      `控制台已登记结论：${input.verdict}。说明：${note}。模型不能改写这个结论，也不能在没有实测时改成通过。`,
+    );
     this.patch({ testVerdict: input.verdict });
-    this.log("qa", `测试结论：${input.verdict}`, note);
+    this.log("qa", `测试结论：${input.verdict}`, `${note}｜决策（${workerDecision.source}）：${workerDecision.decision.slice(0, 300)}`);
     if (input.verdict === "通过") {
       return { ok: true, value: this.saveEngineering({ status: "test-passed", reason: null, testNote: note }) };
     }

@@ -38,10 +38,11 @@ function depsReady(def: HandoffDef, present: ReadonlySet<string>): boolean {
   return def.dependsOn.every((k) => present.has(k));
 }
 
-/** 按交接物目录顺序，找出下一份该做、且前置已齐的活。角色来自注册表，不写死名单。 */
-export function nextHandoff(input: PlannerInput): HandoffDef | null {
+/** 当前阶段里前置已齐、可以交给 worker 的交接物。角色来自注册表，不写死名单。 */
+export function readyHandoffs(input: PlannerInput): HandoffDef[] {
   const stages = new Set(workStages(input.stage, input.decisions));
   const force = input.forceKeys?.length ? new Set(input.forceKeys) : null;
+  const ready: HandoffDef[] = [];
   for (const def of HANDOFFS) {
     if (!stages.has(def.stage)) continue;
     if (!workerById(def.role)) continue;
@@ -51,9 +52,27 @@ export function nextHandoff(input: PlannerInput): HandoffDef | null {
       continue;
     }
     if (!depsReady(def, input.present)) continue;
-    return def;
+    ready.push(def);
   }
-  return null;
+  return ready;
+}
+
+/** 按交接物目录顺序，找出下一份该做、且前置已齐的活。角色来自注册表，不写死名单。 */
+export function nextHandoff(input: PlannerInput): HandoffDef | null {
+  return readyHandoffs(input)[0] ?? null;
+}
+
+/**
+ * 代码认定的合法下一步。LLM 只能从这里面选；门禁、依赖和阶段由这些规则强制。
+ * 还有可做的交接物时，合法选项就是这些交接物，不能改去开工或跳过门禁。
+ */
+export function legalPlans(input: PlannerInput): Plan[] {
+  if (input.stage === "stopped") return [planNext(input)];
+  const ready = readyHandoffs(input);
+  if (ready.length) {
+    return ready.map((def) => ({ kind: "handoff" as const, workerId: def.role, key: def.key, title: def.title }));
+  }
+  return [planNext(input)];
 }
 
 export function planNext(input: PlannerInput): Plan {
@@ -234,6 +253,8 @@ const STAGE_GOAL: Record<Stage, string> = {
   stopped: "项目已停止，不再派工。",
 };
 
+export type DecisionSource = "workers-ai" | "deepseek" | "rule-fallback";
+
 export interface PlannerReasoning {
   requirements: string;
   goals: string;
@@ -243,6 +264,9 @@ export interface PlannerReasoning {
   nextAction: string;
   why: string;
   planKind: Plan["kind"];
+  /** 这次推理来自哪条通道。旧记录可能没有这个字段。 */
+  source?: DecisionSource;
+  model?: string | null;
 }
 
 export interface PlannerDecisionRecord extends PlannerReasoning {
