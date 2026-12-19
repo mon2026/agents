@@ -4,8 +4,8 @@
   "main": "src/index.ts",
   "compatibility_date": "2026-12-16",
   "compatibility_flags": ["nodejs_compat"],
-  // 部署前保持关闭：不生成公开的 *.workers.dev 地址与预览地址。公开访问须 CEO 批准后再决定入口（例如 Cloudflare Access 保护的自定义域名）。
-  "workers_dev": false,
+  // CEO 已批准以 workers.dev 地址作为控制台入口，访问由 CEO_TOKEN 把关；预览地址保持关闭。
+  "workers_dev": true,
   "preview_urls": false,
   "assets": {
     "directory": "./public",
