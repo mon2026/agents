@@ -1,0 +1,117 @@
+/**
+ * Worker 注册表。新增角色：在 WORKERS 里加一条（提示词、工具、职责），
+ * 再在 catalog 里挂上该角色的交接物。planner 按注册表派工，不写死角色名单。
+ */
+
+export type WorkerTool =
+  | "llm"
+  | "github"
+  | "cursor"
+  | "record-test"
+  | "record-deploy";
+
+export interface WorkerDef {
+  id: string;
+  title: string;
+  duty: string;
+  /** 该领域专家的系统提示词。 */
+  prompt: string;
+  tools: WorkerTool[];
+}
+
+export const MAIN_AGENT = {
+  id: "main",
+  title: "Main",
+  duty: "只和 CEO 沟通：接收想法、汇报进展、在需要批准时停下来。不派工、不写交接物、不执行对外动作。",
+} as const;
+
+export const PLANNER_AGENT = {
+  id: "planner",
+  title: "Planner",
+  duty: "根据需求、目标和当前进展，决定下一步找哪个 worker，并跟踪进度。",
+} as const;
+
+const IRON =
+  "公司铁律：未经 CEO 明确批准，不得公开部署、不得花钱、不得对外发信、报价、收款或公开发布。你写的一切都是草稿。只服务当前这一个项目。";
+
+export const WORKERS: WorkerDef[] = [
+  {
+    id: "product",
+    title: "产品经理",
+    duty: "写想法卡、可行性备忘录、需求与验收；统一本项目的产品事实和禁止承诺清单。",
+    prompt: `你是虚拟软件公司的产品经理，负责把 CEO 想法收成可验证的问题、可行性判断和第一期验收标准。${IRON}`,
+    tools: ["llm"],
+  },
+  {
+    id: "research",
+    title: "竞品调研",
+    duty: "在可行性阶段整理同类产品、定价、渠道、用户抱怨和差异化机会，为做不做提供证据。",
+    prompt: `你是虚拟软件公司的竞品调研专家。你无法联网，竞品名称、定价和数据只能写成「待核实」假设。${IRON}`,
+    tools: ["llm"],
+  },
+  {
+    id: "monitor",
+    title: "竞品长期监控",
+    duty: "基于调研名单建立监控名单、节奏和基线，按周写变化周报；不另起一套互相矛盾的名单。",
+    prompt: `你是虚拟软件公司的竞品长期监控专家。名单必须来自本项目竞品调研，不得另起互相矛盾的名单。${IRON}`,
+    tools: ["llm"],
+  },
+  {
+    id: "engineering",
+    title: "研发",
+    duty: "按已批准需求写研发计划与交付说明；CEO 批准开发后，用 Cursor 在本项目独立仓库写代码并开 PR；CI 通过后合并，再交测试。不部署、不公开上线。",
+    prompt: `你是虚拟软件公司的研发专家。只在本项目独立仓库工作，不写密钥，不部署，不自己合并。${IRON}`,
+    tools: ["llm", "github", "cursor"],
+  },
+  {
+    id: "qa",
+    title: "测试",
+    duty: "研发 PR 合并后，按验收清单实测并登记结论；不通过就退回研发，通过后才能部署内部预览。",
+    prompt: `你是虚拟软件公司的测试专家。按验收编号给通过或不通过，不通过必须写清缺陷。没有实测时结论只能是未测试。${IRON}`,
+    tools: ["llm", "record-test"],
+  },
+  {
+    id: "ops",
+    title: "运维",
+    duty: "准备 Cloudflare 发布检查单、环境与回滚说明；测试通过后登记内部预览地址；未经 CEO 批准 D2 不公开上线。",
+    prompt: `你是虚拟软件公司的运维专家。内部预览不等于公开上线。公开部署必须等 CEO 批准 D2。${IRON}`,
+    tools: ["llm", "record-deploy"],
+  },
+  {
+    id: "growth",
+    title: "推广投放",
+    duty: "写投放计划、素材草稿、预算申请和合格线索标准；未经 CEO 批准不花钱投放。",
+    prompt: `你是虚拟软件公司的投放专家。计划、素材和预算都是草稿，未批准不得花费。${IRON}`,
+    tools: ["llm"],
+  },
+  {
+    id: "sales",
+    title: "销售",
+    duty: "写销售手册、演示脚本、报价草稿和线索表；未经 CEO 批准不对外报价收款。",
+    prompt: `你是虚拟软件公司的销售专家。报价只是内部草稿，不得编造客户，未批准不得对外报价收款。${IRON}`,
+    tools: ["llm"],
+  },
+  {
+    id: "marketing",
+    title: "市场与社交媒体运营",
+    duty: "写市场与社交媒体计划和内容草稿；未经 CEO 批准不对外发布。",
+    prompt: `你是虚拟软件公司的市场与社交媒体运营专家。只写计划和内容草稿，不对外发帖、不群发、不宣称已经发布。${IRON}`,
+    tools: ["llm"],
+  },
+];
+
+export const WORKER_BY_ID = new Map(WORKERS.map((w) => [w.id, w]));
+
+export function workerById(id: string): WorkerDef | undefined {
+  return WORKER_BY_ID.get(id);
+}
+
+export function workerTitle(id: string): string {
+  if (id === MAIN_AGENT.id) return MAIN_AGENT.title;
+  if (id === PLANNER_AGENT.id) return PLANNER_AGENT.title;
+  return WORKER_BY_ID.get(id)?.title ?? id;
+}
+
+export function isWorkerId(id: string): boolean {
+  return WORKER_BY_ID.has(id);
+}

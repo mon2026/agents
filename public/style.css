@@ -60,6 +60,15 @@ button.secondary { background: #fff; color: var(--accent); }
 .job.running { color: var(--accent); }
 .job.error { color: var(--bad); }
 
+.harness { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px; }
+.agent { border: 1px solid var(--line); border-radius: 8px; padding: 10px; display: flex; flex-direction: column; gap: 4px; }
+.agent strong { display: flex; justify-content: space-between; gap: 8px; align-items: center; }
+.agent p { margin: 0; font-size: 13px; }
+.agent small { color: var(--muted); font-size: 12px; line-height: 1.4; }
+.agent.working { border-color: var(--accent); background: #f4f7ff; }
+.agent.waiting { border-color: #f0c36d; background: #fffaf0; }
+.agent.blocked { border-color: #f0c36d; }
+
 .decision-form { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0 12px; align-items: end; }
 .decision-form .wide { grid-column: 1 / -1; }
 

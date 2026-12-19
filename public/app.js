@@ -20,18 +20,27 @@ const ACTIONS = {
   external_quote: "对外报价和收款",
 };
 const ROLE_LABEL = {
-  product: "产品经理",
-  research: "竞品调研",
-  monitor: "竞品长期监控",
-  engineering: "研发",
-  qa: "测试",
-  ops: "运维",
-  growth: "推广投放",
-  sales: "销售",
-  coordinator: "协调者",
+  main: "Main",
+  planner: "Planner",
   ceo: "CEO",
   system: "系统",
 };
+
+function roleLabel(id, harness) {
+  if (ROLE_LABEL[id]) return ROLE_LABEL[id];
+  const w = harness?.workers?.find((x) => x.id === id);
+  return w?.title || id;
+}
+
+const TOOL_LABEL = {
+  llm: "Workers AI / DeepSeek",
+  github: "GitHub",
+  cursor: "Cursor",
+  "record-test": "登记测试结论",
+  "record-deploy": "登记内部预览",
+};
+
+const STATUS_LABEL = { idle: "待命", working: "进行中", waiting: "等待", blocked: "门禁拦住" };
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const el = (tag, props = {}, ...children) => {
@@ -164,7 +173,7 @@ async function openProject(slug) {
 }
 
 function renderDetail() {
-  const { project, handoffs, pending, externalActions, audit, workspace } = current;
+  const { project, handoffs, pending, externalActions, audit, workspace, harness, ceoReport } = current;
   const root = $("#detail");
   const frag = $("#detail-tpl").content.cloneNode(true);
   const f = (name) => frag.querySelector(`[data-f="${name}"]`);
@@ -191,6 +200,8 @@ function renderDetail() {
   } else {
     job.textContent = pending.length ? `等待 CEO 决定：${pending.map((p) => DECISIONS[p].title).join("、")}` : "";
   }
+  f("ceo-report").textContent = ceoReport?.summary || "";
+  renderHarness(f, harness);
 
   renderDecisionForm(f, project, pending);
   renderActions(f, externalActions);
@@ -201,7 +212,7 @@ function renderDetail() {
   const auditList = f("audit");
   for (const a of audit) {
     auditList.append(
-      el("li", {}, el("time", {}, fmtTime(a.at)), `${ROLE_LABEL[a.actor] || a.actor}：${a.event}${a.detail ? ` — ${a.detail}` : ""}`),
+      el("li", {}, el("time", {}, fmtTime(a.at)), `${roleLabel(a.actor, harness)}：${a.event}${a.detail ? ` — ${a.detail}` : ""}`),
     );
   }
   root.replaceChildren(frag);
@@ -381,6 +392,24 @@ function renderEngineering(f, project, eng) {
   else refresh.addEventListener("click", () => send({ op: "refresh" }));
 }
 
+function renderHarness(f, harness) {
+  const box = f("harness");
+  box.replaceChildren();
+  if (!harness) return;
+  const card = (agent) =>
+    el(
+      "div",
+      { class: `agent ${agent.status}` },
+      el("strong", {}, `${agent.title}`),
+      el("span", { class: "badge" }, STATUS_LABEL[agent.status] || agent.status),
+      el("p", {}, agent.activity || ""),
+      el("small", {}, agent.duty || ""),
+      agent.tools?.length ? el("small", {}, `工具：${agent.tools.map((t) => TOOL_LABEL[t] || t).join("、")}`) : el("small", {}, agent.kind === "main" ? "只对接 CEO" : "派工与跟踪"),
+    );
+  box.append(card(harness.main), card(harness.planner));
+  for (const w of harness.workers || []) box.append(card(w));
+}
+
 function renderDocs(f, handoffs, workspace) {
   const list = f("doc-list");
   const view = f("doc-view");
@@ -409,7 +438,7 @@ function renderDocs(f, handoffs, workspace) {
     byRole.get(h.role).push(h);
   }
   for (const [role, items] of byRole) {
-    list.append(el("li", { class: "group" }, ROLE_LABEL[role] || role));
+    list.append(el("li", { class: "group" }, roleLabel(role, current.harness)));
     for (const h of items) {
       addItem({ id: h.path, title: h.title, sub: `${h.path} · ${sourceLabel(h)}`, content: h.content });
     }

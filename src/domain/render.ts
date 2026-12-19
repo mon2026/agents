@@ -114,7 +114,7 @@ ${box(Boolean(e.mergedPrUrl), "Cursor 研发的 PR 已在 CI 通过后合并")}
 ${box(e.status === "test-passed", "测试岗实测通过")}
 ${box(Boolean(e.deployUrl), "已部署到本项目独立 Worker 的内部预览")}
 ${box(p.testVerdict !== "未测试", "测试报告给出结论")}
-${box(buildKeys.every((h) => has(h.key)), "运维、投放、销售准备材料完成")}
+${box(buildKeys.every((h) => has(h.key)), "运维、投放、销售、市场准备材料完成")}
 ${box(has("weekly-report"), "至少一份竞品周报完成")}
 ${box(Boolean(latest.D2 && latest.D3 && latest.D4), "CEO 已分别决定公开上线、花钱投放、对外报价收款")}
 `;
@@ -161,5 +161,5 @@ export const SOURCE_LABEL: Record<Handoff["source"], string> = {
 
 export function banner(p: Pick<ProjectState, "slug" | "name">, h: Pick<Handoff, "role" | "source" | "model">): string {
   const how = h.source === "template" ? SOURCE_LABEL.template : `${SOURCE_LABEL[h.source]} 生成${h.model ? `，模型 ${h.model}` : ""}`;
-  return `> 项目：${p.name}（\`${p.slug}\`）｜岗位：${ROLES[h.role].title}｜${how}｜状态：草稿，未经 CEO 批准不得对外使用\n\n`;
+  return `> 项目：${p.name}（\`${p.slug}\`）｜岗位：${ROLES[h.role]?.title ?? h.role}｜${how}｜状态：草稿，未经 CEO 批准不得对外使用\n\n`;
 }

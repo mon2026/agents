@@ -163,7 +163,7 @@ describe("岗位派工门禁", () => {
 
   it("每个 build 交接物都归属一个岗位，研发只出计划草稿", () => {
     const roles = new Set(handoffsForStage("build").map((h) => h.role));
-    for (const r of ["product", "engineering", "qa", "ops", "growth", "sales", "monitor"]) expect(roles.has(r as never)).toBe(true);
+    for (const r of ["product", "engineering", "qa", "ops", "growth", "sales", "monitor", "marketing"]) expect(roles.has(r)).toBe(true);
     const eng = HANDOFFS.find((h) => h.key === "engineering-delivery")!;
     expect(eng.guidance).toContain("不得编造仓库 URL");
   });
