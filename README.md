@@ -165,7 +165,7 @@ npm run check       # 类型检查 + 测试 + wrangler deploy --dry-run（只打
 | POST | `/api/projects/:slug/decisions` | CEO 决定。一键批准 `{id, oneClick: true}`，原文记为「控制台一键批准」。拒绝或其他结论仍要 `{id, outcome, note, limit?, confirm: slug}` |
 | POST | `/api/projects/:slug/regenerate` | 重做某阶段交接物 `{stage, keys?}`，同样受门禁约束 |
 | POST | `/api/projects/:slug/actions` | 执行对外动作 `{kind, note?, recipient?, amount?}`；未批准返回 403，批准后真正执行，失败时说明原因 |
-| POST | `/api/projects/:slug/engineering` | 研发流水线：`{op: "start", confirm, repoUrl?, repoName?}` 启动或重试；`{op: "refresh"}` 立即同步 Cursor 进度和 PR 的 CI；`{op: "record-test", confirm, verdict: "通过"|"不通过", note}` 测试岗登记结论（不通过即退回研发）；`{op: "record-deploy", confirm, url, note?}` 登记内部预览地址 |
+| POST | `/api/projects/:slug/engineering` | 研发流水线：`{op: "start", confirm, repoUrl?, repoName?}` 启动或重试；`{op: "refresh"}` 立即同步 Cursor 进度和 PR 的 CI；`{op: "record-test", confirm, verdict: "通过"|"不通过", note}` 测试岗登记结论（不通过即退回研发）；`{op: "record-deploy", confirm, url, note?}` 登记内部预览地址；`{op: "record-production", confirm, note}` 登记公开上线后的生产问题并退回研发 |
 
 ## 代码结构
 

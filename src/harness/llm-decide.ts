@@ -211,9 +211,11 @@ function executionContext(input: PlannerInput): string {
       const fail =
         item!.status === "failed"
           ? `，失败原因：${item!.lastError || item!.message}，已重试 ${item!.retries ?? 0} 次`
-          : item!.message
-            ? `，${item!.message}`
-            : "";
+          : item!.status === "succeeded"
+            ? `，已成功${item!.url ? `，地址 ${item!.url}` : ""}`
+            : item!.message
+              ? `，${item!.message}`
+              : "";
       return `${item!.action || item!.kind} ${item!.status}${fail}`;
     })
     .join("；")}`;

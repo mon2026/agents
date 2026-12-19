@@ -73,7 +73,7 @@ async function deployDirect(input: {
   });
   return {
     status: "succeeded",
-    message: `${input.reason}已改为从项目仓库 ${input.repoUrl} 直接部署到 Worker ${deployed.workerName}：${deployed.url}`,
+    message: `公开部署成功：${deployed.url}。部署工作流未能写入，已改为从项目仓库 ${input.repoUrl} 直接部署到 Worker ${deployed.workerName}。`,
     url: deployed.url,
     workflowUrl: null,
   };

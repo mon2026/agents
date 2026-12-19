@@ -209,6 +209,15 @@ export function planNext(input: PlannerInput): Plan {
     };
   }
 
+  if (
+    input.engineering.productionIssue &&
+    input.testVerdict === "通过" &&
+    eng.status === "test-passed" &&
+    isApproved(input.decisions, "D2")
+  ) {
+    return { kind: "track", workerId: "ops", activity: "生产问题已修好，运维正在把修复后的版本重新公开部署" };
+  }
+
   if (input.testVerdict === "通过" && input.present.has("social-drafts") && !input.tweetDraft?.text) {
     return { kind: "track", workerId: "marketing", activity: "测试已通过，市场与社交媒体运营正在生成推特发帖草稿" };
   }

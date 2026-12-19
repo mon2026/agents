@@ -325,4 +325,36 @@ describe("对外动作失败后 Planner 回炉", () => {
     expect(text).toContain("已重试 1 次");
     expect(text).toContain("上次失败");
   });
+
+  it("公开部署成功后不再把旧的 404 说成当前失败", () => {
+    const project = {
+      slug: "alert",
+      name: "加密货币插针监控",
+      idea: "做一个加密货币插针监控",
+      stage: "operate" as const,
+      createdAt: "",
+      updatedAt: "",
+      job: "idle" as const,
+      jobLabel: null,
+      lastError: null,
+      currentWorker: null,
+      testVerdict: "通过" as const,
+      notionPageId: null,
+    };
+    const succeeded = {
+      kind: "public_deploy" as const,
+      status: "succeeded" as const,
+      executed: true,
+      message: "公开部署成功：https://alert.moncici.workers.dev。部署工作流未能写入，已改为从项目仓库直接部署。",
+      url: "https://alert.moncici.workers.dev",
+      at: "",
+      lastError: null,
+      action: "在 Cloudflare 公开部署",
+    };
+    const text = replyToCeo(project, input({ ...approved, executions: { public_deploy: succeeded } }), "上线了吗");
+    expect(text).toContain("已成功");
+    expect(text).toContain("https://alert.moncici.workers.dev");
+    expect(text).not.toContain("上次失败");
+    expect(text).not.toMatch(/公开部署失败/);
+  });
 });

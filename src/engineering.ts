@@ -377,12 +377,17 @@ ${section(byKey, "engineering-delivery", "研发计划与交付说明")}
 }
 
 /** 退回研发修复的任务书：CI 失败的 PR 还没合并，在原分支修；测试不通过时代码已在 main 上，要从最新 main 开新 PR。 */
-export function buildFixPrompt(kind: "ci" | "qa", detail: string): string {
-  const what = kind === "ci" ? `PR 的 CI 没有通过：\n${detail}` : `测试岗按验收清单实测不通过，测试说明：\n${detail}`;
+export function buildFixPrompt(kind: "ci" | "qa" | "production", detail: string): string {
+  const what =
+    kind === "ci"
+      ? `PR 的 CI 没有通过：\n${detail}`
+      : kind === "production"
+        ? `公开上线后发现生产问题，测试和运维已登记：\n${detail}`
+        : `测试岗按验收清单实测不通过，测试说明：\n${detail}`;
   return `${what}
 
 请修复：
-1. ${kind === "qa" ? "上一版已合并进 main。先拉取最新的 main，在新分支上修复，并开新的 PR 到 main。" : "在原来的 PR 分支上修复并推送，PR 会自动更新；不要另开 PR。"}
+1. ${kind === "ci" ? "在原来的 PR 分支上修复并推送，PR 会自动更新；不要另开 PR。" : "上一版已合并进 main。先拉取最新的 main，在新分支上修复，并开新的 PR 到 main。"}
 2. 修复要覆盖上面每一条问题，并补上能复现问题的测试。
 3. 仍然遵守最初的全部要求：不写密钥、不部署、不自己合并、不说成已公开上线。
 4. 最后用中文说明改了什么、怎么验证。`;

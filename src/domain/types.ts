@@ -164,6 +164,10 @@ export interface EngineeringState {
   /** D2 批准后公开部署的地址。 */
   publicUrl: string | null;
   publicDeployedAt: string | null;
+  /** 公开上线后发现的生产问题。修好并重新公开部署前保持打开。 */
+  productionIssue: string | null;
+  /** 生产问题退回研发的次数。两次仍未解决就停下来等 CEO。 */
+  productionFixRounds: number;
   updatedAt: string | null;
 }
 
@@ -190,6 +194,8 @@ export const EMPTY_ENGINEERING: EngineeringState = {
   deployedAt: null,
   publicUrl: null,
   publicDeployedAt: null,
+  productionIssue: null,
+  productionFixRounds: 0,
   updatedAt: null,
 };
 

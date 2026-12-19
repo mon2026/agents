@@ -7,6 +7,7 @@ import {
   MAX_EXTERNAL_RETRIES,
   canAutoFixExternal,
   checkExternalAction,
+  isApproved,
   pendingCeoDecisions,
   pendingContext,
   stageAfterDecision,
@@ -101,6 +102,8 @@ const MAX_POLLS = 180;
 const MAX_FIX_ROUNDS = 3;
 /** Cursor 运行非正常结束后自动回炉的最多次数。 */
 const MAX_ENGINEERING_RETRIES = 3;
+/** 公开上线后的生产问题最多退回研发两次，仍不能解决就停下来等 CEO。 */
+const MAX_PRODUCTION_FIX_ROUNDS = 2;
 const CURSOR_FAILED = new Set(["CANCELLED", "ERROR", "FAILED", "EXPIRED"]);
 const MAX_CHAT = 2000;
 const MAX_MESSAGES = 200;
@@ -874,7 +877,7 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
         return;
       }
       if (result.status === "succeeded" && result.url) {
-        this.saveEngineering({ publicUrl: result.url, publicDeployedAt: new Date().toISOString() });
+        this.saveEngineering({ publicUrl: result.url, publicDeployedAt: new Date().toISOString(), productionIssue: null });
         this.saveExecution("public_deploy", {
           status: "succeeded",
           executed: true,
@@ -944,10 +947,11 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
           testVerdict: this.state.testVerdict,
           preferDirect:
             (previous.retries ?? 0) > 0 ||
+            Boolean(this.engineering().productionIssue) ||
             isWorkflowWriteDenied(previous.lastError || previous.message || ""),
         });
         if (started.status === "succeeded" && started.url) {
-          this.saveEngineering({ publicUrl: started.url, publicDeployedAt: new Date().toISOString() });
+          this.saveEngineering({ publicUrl: started.url, publicDeployedAt: new Date().toISOString(), productionIssue: null });
           const execution = this.saveExecution(kind, {
             status: "succeeded",
             executed: true,
@@ -1318,12 +1322,15 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
   }
 
   /** 退回研发：在同一个 Cursor agent 上追加一轮修复。退回次数有上限，超过就停下等人工。 */
-  private async sendBack(eng: EngineeringState, kind: "ci" | "qa", detail: string): Promise<EngineeringState> {
-    const label = kind === "ci" ? "CI 未通过" : "测试不通过";
-    if (eng.fixRounds >= MAX_FIX_ROUNDS) {
-      const reason = `${label}，且已退回研发 ${eng.fixRounds} 次，需要人工处理`;
+  private async sendBack(eng: EngineeringState, kind: "ci" | "qa" | "production", detail: string): Promise<EngineeringState> {
+    const label = kind === "ci" ? "CI 未通过" : kind === "production" ? "生产问题" : "测试不通过";
+    const rounds = kind === "production" ? (eng.productionFixRounds ?? 0) : eng.fixRounds;
+    const limit = kind === "production" ? MAX_PRODUCTION_FIX_ROUNDS : MAX_FIX_ROUNDS;
+    if (rounds >= limit) {
+      const reason = `${label}，且已退回研发 ${rounds} 次，需要人工处理`;
       this.log("engineering", "停止自动退回", reason);
-      return this.saveEngineering({ status: "failed", reason });
+      this.log("main", "停下来等 CEO 决定", reason);
+      return this.saveEngineering({ status: "failed", reason, productionIssue: kind === "production" ? detail : eng.productionIssue });
     }
     try {
       const { run } = await new CursorClient(this.env.CURSOR_API_KEY!).followUp(eng.cursorAgentId!, buildFixPrompt(kind, detail));
@@ -1331,10 +1338,11 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
       await this.schedule(POLL_SECONDS, "pollEngineering");
       return this.saveEngineering({
         status: "coding",
-        reason: `${label}，第 ${eng.fixRounds + 1} 次退回修复`,
+        reason: `${label}，第 ${rounds + 1} 次退回修复`,
         cursorRunId: run.id,
         runStatus: run.status,
-        fixRounds: eng.fixRounds + 1,
+        fixRounds: kind === "production" ? eng.fixRounds : eng.fixRounds + 1,
+        productionFixRounds: kind === "production" ? rounds + 1 : eng.productionFixRounds ?? 0,
         polls: 0,
       });
     } catch (err) {
@@ -1363,10 +1371,35 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
     if (input.verdict === "通过") {
       const saved = this.saveEngineering({ status: "test-passed", reason: null, testNote: note });
       await this.ensureTweetDraft();
+      if (saved.productionIssue && isApproved(this.decisions(), "D2")) {
+        this.log("ops", "生产问题修复后重新公开部署", saved.productionIssue.slice(0, 300));
+        await this.queue("runExternalAction", { kind: "public_deploy", note: "生产问题修复后重新公开部署", recipient: "", amount: "" });
+      }
       return { ok: true, value: saved };
     }
     this.saveEngineering({ testNote: note });
     return { ok: true, value: await this.sendBack(this.engineering(), "qa", note) };
+  }
+
+  /**
+   * 公开上线后的生产问题。运维或测试登记后，Planner 把问题交回研发，由 Cursor 修复。
+   * 两次仍不能解决就停下，等 CEO 决定。
+   */
+  async recordProductionIssue(input: { note: string }): Promise<Result<EngineeringState>> {
+    const eng = this.engineering();
+    if (this.state.stage === "stopped") return { ok: false, status: 409, error: "项目已停止" };
+    if (!eng.publicUrl) return { ok: false, status: 409, error: "还没有公开上线，不能登记生产问题" };
+    if (eng.status !== "test-passed") return { ok: false, status: 409, error: "研发还在处理上一轮，不能再登记生产问题" };
+    const note = input.note.trim();
+    if (!note) return { ok: false, status: 400, error: "必须写清生产现象、复现步骤和已看到的错误" };
+    if (!eng.cursorAgentId) return { ok: false, status: 409, error: "没有可退回的 Cursor 研发运行" };
+    this.patch({ testVerdict: "不通过", lastError: `生产问题：${note.slice(0, 400)}` });
+    this.log("ops", "登记生产问题", note.slice(0, 500));
+    this.log("qa", "生产复测不通过", note.slice(0, 500));
+    this.saveEngineering({ productionIssue: note, testNote: note });
+    const next = await this.sendBack(this.engineering(), "production", note);
+    await this.kickPlanner();
+    return { ok: true, value: next };
   }
 
   /**
