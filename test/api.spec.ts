@@ -48,8 +48,19 @@ describe("鉴权", () => {
   it("health 不需要令牌，且不泄露令牌", async () => {
     const r = await call("/health", { token: null });
     expect(r.status).toBe(200);
-    expect(r.body).toMatchObject({ ok: true, llm: "template", notion: false, ceoTokenConfigured: true, cursorConfigured: true, githubConfigured: true, deepseekConfigured: false });
-    expect(JSON.stringify(r.body)).not.toMatch(/test-ceo-token|test-cursor-key|test-github-token/);
+    expect(r.body).toMatchObject({
+      ok: true,
+      llm: "template",
+      notion: false,
+      ceoTokenConfigured: true,
+      cursorConfigured: true,
+      githubConfigured: true,
+      deepseekConfigured: false,
+      cloudflareDeployConfigured: true,
+      adsConfigured: true,
+      quoteConfigured: true,
+    });
+    expect(JSON.stringify(r.body)).not.toMatch(/test-ceo-token|test-cursor-key|test-github-token|test-cf-token|test-ads-token|test-resend|test-stripe/);
   });
 
   it("没有或错误的 CEO 令牌一律 401", async () => {
@@ -156,22 +167,44 @@ describe("从想法到 CEO 门禁的完整链路", () => {
     expect((await snapshot(slug)).project.stage).toBe("ceo-external");
   });
 
-  it("批准后对外动作只登记、不执行；未批准的仍被拒绝", async () => {
+  it("批准后真正执行投放；未批准的仍被拒绝", async () => {
     const d3 = await decide(slug, { id: "D3", outcome: "批准", note: "两周试投", limit: "500 元" });
     expect(d3.status).toBe(200);
     expect(d3.body.stage).toBe("operate");
 
+    let s = await snapshot(slug);
+    for (let i = 0; i < 50 && s.executions.ad_spend.status === "idle"; i++) {
+      await new Promise((r) => setTimeout(r, 50));
+      s = await snapshot(slug);
+    }
+    for (let i = 0; i < 50 && s.executions.ad_spend.status === "running"; i++) {
+      await new Promise((r) => setTimeout(r, 50));
+      s = await snapshot(slug);
+    }
+    expect(s.executions.ad_spend).toMatchObject({ status: "succeeded", executed: true });
+    expect(s.workspace["decisions/external-executions.md"]).toContain("已实际执行");
+
     const ok = await call(`/projects/${slug}/actions`, { body: { kind: "ad_spend" } });
     expect(ok.status).toBe(200);
-    expect(ok.body.executed).toBe(false);
-    expect(String(ok.body.message)).toContain("系统不会自动执行");
+    expect(ok.body.executed).toBe(true);
 
     expect((await call(`/projects/${slug}/actions`, { body: { kind: "external_quote" } })).status).toBe(403);
     expect((await call(`/projects/${slug}/actions`, { body: { kind: "public_deploy" } })).status).toBe(403);
 
-    const s = await snapshot(slug);
+    s = await snapshot(slug);
     expect(s.workspace["decisions/ceo-decisions.md"]).toContain("批准预算上限：500 元");
     expect(s.audit.some((a) => a.event.includes("拒绝对外动作"))).toBe(true);
+    const calls = await outboundCalls();
+    expect(calls.some((c) => c.url.startsWith("https://ads.mock.test/") && c.auth === "Bearer test-ads-token")).toBe(true);
+
+    expect((await decide(slug, { id: "D4", outcome: "批准", note: "按边界报价", limit: "99 元" })).status).toBe(200);
+    s = await snapshot(slug);
+    for (let i = 0; i < 50 && s.executions.external_quote.status !== "succeeded" && s.executions.external_quote.status !== "failed"; i++) {
+      await new Promise((r) => setTimeout(r, 50));
+      s = await snapshot(slug);
+    }
+    expect(s.executions.external_quote).toMatchObject({ status: "succeeded", executed: true });
+    expect(s.executions.external_quote.message).toContain("buyer@example.com");
   });
 
   it("停止后不再派工、不再接受决定", async () => {
@@ -324,6 +357,19 @@ describe("研发流水线：建仓 → Cursor 写代码 → 内部预览", () =>
     expect(s.workspace["STATUS.md"]).toContain("[x] 已部署到本项目独立 Worker 的内部预览");
     expect(s.audit.some((a) => a.event === "登记内部预览部署（非公开上线）")).toBe(true);
     expect((await call(`/projects/${slug}/actions`, { body: { kind: "public_deploy" } })).status).toBe(403);
+
+    expect((await decide(slug, { id: "D2", outcome: "批准", note: "公开上线" })).status).toBe(200);
+    let deployed = await snapshot(slug);
+    for (let i = 0; i < 50 && deployed.executions.public_deploy.status !== "succeeded" && deployed.executions.public_deploy.status !== "failed"; i++) {
+      await new Promise((r) => setTimeout(r, 50));
+      deployed = await snapshot(slug);
+    }
+    expect(deployed.executions.public_deploy.status).toBe("succeeded");
+    expect(deployed.engineering.publicUrl).toBe(`https://${slug}.moncici.workers.dev`);
+    expect(deployed.workspace["STATUS.md"]).toContain("[x] D2 批准后已公开部署到本项目独立 Worker");
+    calls = await outboundCalls();
+    expect(calls.some((c) => c.method === "POST" && c.url.includes(`/repos/mon2026/${slug}/actions/workflows/public-deploy.yml/dispatches`))).toBe(true);
+    expect(JSON.stringify(deployed)).not.toMatch(/test-cf-token|test-github-token/);
   });
 
   it("CI 失败时不合并，退回研发在原 PR 上修复；修好后再自动合并", async () => {

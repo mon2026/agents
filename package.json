@@ -15,7 +15,9 @@
   },
   "dependencies": {
     "@modelcontextprotocol/client": "^2.4.0",
-    "agents": "^0.37.1"
+    "agents": "^0.37.1",
+    "blakejs": "^1.2.1",
+    "tweetnacl": "^1.0.3"
   },
   "devDependencies": {
     "@cloudflare/vitest-plugin": "^1.13.0",

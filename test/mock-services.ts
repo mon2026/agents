@@ -1,29 +1,53 @@
 /**
- * 测试用的 GitHub / Cursor / DeepSeek 假服务，运行在 Node 侧（miniflare outboundService）。
+ * 测试用的 GitHub / Cursor / DeepSeek / Cloudflare / 广告 / 发信 / 收款 假服务。
  * Worker 里所有对外 fetch 都会到这里；https://mock.test/calls 返回记录下的请求，供测试断言。
  */
+import nacl from "tweetnacl";
+import { sealOpen } from "../src/external/seal";
+
 type Call = { method: string; url: string; auth: string | null; body: unknown };
 
 const calls: Call[] = [];
 const agents = new Map<string, { repoUrl: string; runId: string; pr: number; runs: number }>();
 const merged = new Set<string>();
 const pushes = new Map<string, number>();
+const repos = new Set<string>(["taken-repo"]);
+const files = new Map<string, { sha: string; content: string }>();
+const secrets = new Map<string, string>();
+const workflowRuns = new Map<string, { id: number; status: string; conclusion: string | null; html_url: string }>();
+const workers = new Set<string>();
+const keyPair = nacl.box.keyPair();
 const repoName = (repoUrl: string) => repoUrl.split("/").at(-1)!;
 let seq = 0;
+let deploySeq = 0;
 
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 
+function decodeSecret(encrypted: string): string {
+  const opened = sealOpen(Uint8Array.from(atob(encrypted), (c) => c.charCodeAt(0)), keyPair.publicKey, keyPair.secretKey);
+  return opened ? new TextDecoder().decode(opened) : "";
+}
+
 export async function mockServices(request: Request): Promise<Response> {
   const url = new URL(request.url);
-  if (url.host === "mock.test") return json(calls);
+  if (url.host === "mock.test") {
+    if (url.pathname === "/secrets") return json(Object.fromEntries(secrets));
+    return json(calls);
+  }
 
-  const text = request.method === "GET" ? "" : await request.text();
-  const body = text ? JSON.parse(text) : null;
+  const raw = request.method === "GET" || request.method === "HEAD" ? "" : await request.text();
+  let body: unknown = null;
+  if (raw) {
+    try {
+      body = JSON.parse(raw);
+    } catch {
+      body = raw;
+    }
+  }
   calls.push({ method: request.method, url: request.url, auth: request.headers.get("Authorization"), body });
 
   if (url.host === "api.github.com") {
-    // 仓库名含 ci-red 的 PR，第一次提交 CI 失败，修复后的提交通过。
     const pull = url.pathname.match(/^\/repos\/mon2026\/([^/]+)\/pulls\/(\d+)(\/merge)?$/);
     if (pull) {
       const key = `${pull[1]}#${pull[2]}`;
@@ -38,12 +62,64 @@ export async function mockServices(request: Request): Promise<Response> {
       const red = checks[1].includes("ci-red") && checks[2].endsWith("-0");
       return json({ check_runs: [{ name: "test", status: "completed", conclusion: red ? "failure" : "success" }] });
     }
-    if (request.method === "GET" && url.pathname === "/repos/mon2026/taken-repo") return json({ id: 1 });
+    const commit = url.pathname.match(/^\/repos\/mon2026\/([^/]+)\/commits\/([^/]+)$/);
+    if (commit && request.method === "GET") return json({ sha: `sha-${commit[1]}-main` });
+
+    const contents = url.pathname.match(/^\/repos\/mon2026\/([^/]+)\/contents\/(.+)$/);
+    if (contents) {
+      const key = `${contents[1]}:${contents[2]}`;
+      if (request.method === "GET") {
+        const file = files.get(key);
+        if (!file) return json({ message: "Not Found" }, 404);
+        return json({ sha: file.sha, encoding: "base64", content: btoa(file.content) });
+      }
+      if (request.method === "PUT") {
+        const content = atob((body as { content: string }).content);
+        files.set(key, { sha: `file-${++seq}`, content });
+        return json({ content: { path: contents[2] } }, 201);
+      }
+    }
+
+    if (url.pathname.match(/^\/repos\/mon2026\/([^/]+)\/actions\/secrets\/public-key$/) && request.method === "GET") {
+      let key = "";
+      const bytes = keyPair.publicKey;
+      for (const b of bytes) key += String.fromCharCode(b);
+      return json({ key_id: "mock-key", key: btoa(key) });
+    }
+    const secretPut = url.pathname.match(/^\/repos\/mon2026\/([^/]+)\/actions\/secrets\/([^/]+)$/);
+    if (secretPut && request.method === "PUT") {
+      secrets.set(`${secretPut[1]}:${secretPut[2]}`, decodeSecret((body as { encrypted_value: string }).encrypted_value));
+      return new Response(null, { status: 204 });
+    }
+    const dispatch = url.pathname.match(/^\/repos\/mon2026\/([^/]+)\/actions\/workflows\/public-deploy\.yml\/dispatches$/);
+    if (dispatch && request.method === "POST") {
+      const name = dispatch[1];
+      workflowRuns.set(name, {
+        id: ++deploySeq,
+        status: "completed",
+        conclusion: name.includes("deploy-fail") ? "failure" : "success",
+        html_url: `https://github.com/mon2026/${name}/actions/runs/${deploySeq}`,
+      });
+      if (!name.includes("deploy-fail")) workers.add(name);
+      return new Response(null, { status: 204 });
+    }
+    const runs = url.pathname.match(/^\/repos\/mon2026\/([^/]+)\/actions\/workflows\/public-deploy\.yml\/runs$/);
+    if (runs && request.method === "GET") {
+      const run = workflowRuns.get(runs[1]);
+      return json({ workflow_runs: run ? [run] : [] });
+    }
+
+    const repoGet = url.pathname.match(/^\/repos\/mon2026\/([^/]+)$/);
+    if (repoGet && request.method === "GET") {
+      if (repoGet[1] === "taken-repo" || repos.has(repoGet[1])) return json({ id: 1, default_branch: "main" });
+      return json({ message: "Not Found" }, 404);
+    }
     if (request.method === "GET" && url.pathname.startsWith("/repos/")) return json({ message: "Not Found" }, 404);
     if (url.pathname === "/users/mon2026") return json({ login: "mon2026", type: "User" });
     if (url.pathname === "/user") return json({ login: "mon2026" });
     if (request.method === "POST" && url.pathname === "/user/repos") {
       const { name } = body as { name: string };
+      repos.add(name);
       return json({ html_url: `https://github.com/mon2026/${name}`, name, owner: { login: "mon2026" } }, 201);
     }
   }
@@ -59,7 +135,6 @@ export async function mockServices(request: Request): Promise<Response> {
     const followUp = url.pathname.match(/^\/v1\/agents\/([^/]+)\/runs$/);
     if (followUp && request.method === "POST" && agents.has(followUp[1])) {
       const a = agents.get(followUp[1])!;
-      // 测试不通过的修复会开新 PR；CI 修复推到原 PR。
       if ((body as { prompt: { text: string } }).prompt.text.includes("开新的 PR")) a.pr++;
       a.runId = `run-${followUp[1]}-${++a.runs}`;
       pushes.set(repoName(a.repoUrl), (pushes.get(repoName(a.repoUrl)) ?? 0) + 1);
@@ -82,6 +157,25 @@ export async function mockServices(request: Request): Promise<Response> {
   if (url.host === "api.deepseek.com") {
     return json({ choices: [{ message: { content: "# DeepSeek 草稿" } }] });
   }
+
+  if (url.host === "api.cloudflare.com") {
+    if (url.pathname.endsWith("/workers/subdomain")) return json({ success: true, result: { subdomain: "moncici" } });
+    const script = url.pathname.match(/\/workers\/scripts\/([^/]+)(\/subdomain)?$/);
+    if (script) {
+      const name = script[1];
+      if (script[2] && request.method === "POST") return json({ success: true, result: { enabled: true, previews_enabled: false } });
+      if (request.method === "GET") return workers.has(name) ? json({ success: true, result: { id: name } }) : json({ success: false, errors: [{ message: "not found" }] }, 404);
+    }
+  }
+
+  if (url.host === "ads.mock.test") {
+    const payload = body as { budget?: number };
+    if ((payload.budget ?? 0) > 500) return json({ error: "over budget" }, 400);
+    return json({ campaignId: "camp-1", spent: Math.min(payload.budget ?? 0, 500) });
+  }
+
+  if (url.host === "api.resend.com") return json({ id: "email-1" });
+  if (url.host === "api.stripe.com") return json({ url: "https://pay.mock.test/checkout/1" });
 
   return json({ error: `未模拟的请求 ${request.method} ${request.url}` }, 599);
 }

@@ -11,4 +11,23 @@ interface Env {
   GITHUB_TOKEN?: string;
   /** 可选：Cursor 研发 agent 使用的模型；不填用账号默认模型。 */
   CURSOR_MODEL?: string;
+  /** 可选：部署产品 Worker 的 Cloudflare API Token。D2 批准后公开部署需要。 */
+  CLOUDFLARE_API_TOKEN?: string;
+  /** 可选：Cloudflare 账号 ID。 */
+  CLOUDFLARE_ACCOUNT_ID?: string;
+  /** 可选：广告投放接口地址。D3 批准后真正投放需要。 */
+  ADS_API_URL?: string;
+  ADS_API_TOKEN?: string;
+  ADS_ACCOUNT_ID?: string;
+  /** 可选：Resend 发信。D4 批准后对外报价需要发信通道。 */
+  RESEND_API_KEY?: string;
+  QUOTE_FROM_EMAIL?: string;
+  EMAIL_API_URL?: string;
+  EMAIL_API_TOKEN?: string;
+  /** 可选：默认报价对象邮箱。没有真实客户时系统不会编造。 */
+  QUOTE_RECIPIENT?: string;
+  /** 可选：Stripe 收款。 */
+  STRIPE_SECRET_KEY?: string;
+  PAYMENT_API_URL?: string;
+  PAYMENT_API_TOKEN?: string;
 }

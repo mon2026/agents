@@ -55,7 +55,7 @@ build 阶段草稿齐（含需求与验收、研发计划）
   → 测试岗按「第一期需求与验收」实测，在控制台登记结论
       不通过：不部署，退回 Cursor 从最新 main 开新 PR 修复，修好后重新走 CI → 合并 → 测试
   → 测试通过后，运维把代码部署到本项目自己的 Worker 内部预览（workers.dev + ACCESS_TOKEN 内部口令），在控制台登记地址
-  → 公开上线：仍须 CEO 批准 D2
+  → CEO 批准 D2 且测试通过后，系统把代码部署到本项目自己的 Worker 并公开
 ```
 
 - build 阶段草稿全部完成后自动启动一次；配置不全时停在「等待配置」并写明缺什么，CEO 补好后在控制台「启动研发」重试。
@@ -64,7 +64,7 @@ build 阶段草稿齐（含需求与验收、研发计划）
 - 合并时带上 CI 检查过的提交 sha，PR 之后又有新提交时 GitHub 会拒绝合并，下次同步再检查；仓库没有任何 CI 检查时一直等待，不会合并。Cursor 研发 agent 自己不合并。
 - CI 失败和测试不通过一共最多退回研发 3 次，之后停在「失败」等人工处理。
 - 测试结论没登记「通过」之前不能登记内部预览部署。
-- 系统本身不部署产品，也不公开上线；内部预览登记不等于公开上线。启动研发、登记测试结论和登记部署都要手动输入 slug 确认。
+- 内部预览仍由运维登记，不等于公开上线。D2 批准且测试通过后，系统会真正部署到本项目独立 Worker 并打开公开访问。启动研发、登记测试结论和登记内部预览都要手动输入 slug 确认。
 
 ### 项目隔离
 
@@ -79,7 +79,7 @@ build 阶段草稿齐（含需求与验收、研发计划）
 - **花钱投放**：需要 D3「批准」，且批准时必须写预算上限。
 - **对外报价收款**：需要 D4「批准」，且批准时必须写价格或折扣边界。
 - 每个决定都必须写 CEO 原文；没有原文视为未批准。同一编号以最后一次决定为准，历史全部保留。
-- **系统本身不会执行任何对外动作。** 即使 CEO 已批准，「请求执行」也只登记执行请求，由 CEO 或获授权的人在真实账号中手动操作。代码里没有部署、付款、发信或报价的实现。
+- **批准后真正执行。** D2 批准后公开部署本项目 Worker；D3 批准后在预算内投放；D4 批准后在价格边界内对外报价。未批准一律拒绝。缺 Cloudflare、广告、发信或收款账号时明确失败，并把结果写回项目记录和控制台，不会假装已执行。
 - 所有 `/api` 接口都要 CEO 令牌（`CEO_TOKEN`）；Agents SDK 默认的 `/agents/*` WebSocket 路由不对外暴露，客户端不能直接改 Agent 状态。
 
 ## 本地运行
@@ -113,7 +113,7 @@ npm run typecheck
 npm run check       # 类型检查 + 测试 + wrangler deploy --dry-run（只打包，不上传）
 ```
 
-测试覆盖：门禁规则、阶段推进、决定校验；鉴权；从提交想法到 D1 门禁的完整链路；D1 批准后 build 阶段草稿全部生成（含市场与社交媒体）；harness 注册表、Planner 派工和 Main 门禁汇报；未批准时对外动作被拒、批准后只登记不执行；项目之间互不影响；改方向后重做可行性；Workers AI 返回解析、DeepSeek 备用与模板回退；Notion 块转换与分批写入；研发流水线（D1 前拒绝、自动建仓、Cursor 开工与完成、CI 通过后自动合并、CI 失败退回原 PR 修复、测试不通过退回并开新 PR、测试通过前不能登记部署、仓库归属校验、Cursor 无权限时失败、内部预览登记）。GitHub、Cursor、DeepSeek 在测试里由 `test/mock-services.ts` 假服务代替，不会真的调用。
+测试覆盖：门禁规则、阶段推进、决定校验；鉴权；从提交想法到 D1 门禁的完整链路；D1 批准后 build 阶段草稿全部生成（含市场与社交媒体）；harness 注册表、Planner 派工和 Main 门禁汇报；未批准时对外动作被拒、批准后真正执行并把结果写回；缺外部账号时明确失败；项目之间互不影响；改方向后重做可行性；Workers AI 返回解析、DeepSeek 备用与模板回退；Notion 块转换与分批写入；研发流水线（D1 前拒绝、自动建仓、Cursor 开工与完成、CI 通过后自动合并、CI 失败退回原 PR 修复、测试不通过退回并开新 PR、测试通过前不能登记部署、仓库归属校验、Cursor 无权限时失败、内部预览登记）。GitHub、Cursor、DeepSeek 在测试里由 `test/mock-services.ts` 假服务代替，不会真的调用。
 
 ## 配置
 
@@ -128,6 +128,11 @@ npm run check       # 类型检查 + 测试 + wrangler deploy --dry-run（只打
 | `GITHUB_TOKEN` | 密钥，可选 | 在 `GITHUB_OWNER` 名下建仓的令牌（fine-grained PAT 需 Administration 写、Contents 写；自动合并还需 Pull requests 写、Checks 读）。不配置时由 CEO 建好仓库后在控制台填地址 |
 | `GITHUB_OWNER` | 变量 | 产品仓库所在 GitHub 账号，默认 `mon2026` |
 | `COMPANY_REPO` | 变量 | 公司系统仓库，产品代码禁止写入，默认 `mon2026/agents` |
+| `CLOUDFLARE_API_TOKEN`、`CLOUDFLARE_ACCOUNT_ID` | 密钥 / 变量，可选 | D2 批准后部署产品 Worker。Token 需 Workers Scripts Write。`GITHUB_TOKEN` 还需 Contents 写、Actions 写、Secrets 写 |
+| `ADS_API_URL`、`ADS_API_TOKEN`、`ADS_ACCOUNT_ID` | 密钥 / 变量，可选 | D3 批准后调用的广告投放接口和账户。缺任何一项都会失败并说明缺什么 |
+| `RESEND_API_KEY`、`QUOTE_FROM_EMAIL` 或 `EMAIL_API_URL`、`EMAIL_API_TOKEN` | 密钥 / 变量，可选 | D4 批准后的发信通道 |
+| `STRIPE_SECRET_KEY` 或 `PAYMENT_API_URL`、`PAYMENT_API_TOKEN` | 密钥 / 变量，可选 | D4 批准后的收款通道 |
+| `QUOTE_RECIPIENT` | 变量，可选 | 默认报价对象邮箱。没有真实客户时系统不会编造 |
 | `CURSOR_MODEL`、`DEEPSEEK_MODEL` | 变量，可选 | 覆盖默认模型 |
 | `NOTION_PARENT_PAGE_ID` | 变量 | Notion「虚拟软件公司」总页 ID，默认已填 `43b5ada3efdd817d8954f6332238820e` |
 
@@ -146,14 +151,14 @@ npm run check       # 类型检查 + 测试 + wrangler deploy --dry-run（只打
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| GET | `/api/health` | 运行模式，以及 Notion、DeepSeek、Cursor、GitHub 是否已配置（只给是否，不给值） |
+| GET | `/api/health` | 运行模式，以及 Notion、DeepSeek、Cursor、GitHub、公开部署、投放、报价收款是否已配置（只给是否，不给值） |
 | GET | `/api/projects` | 项目列表 |
 | POST | `/api/projects` | 提交想法 `{name, idea, slug?}` |
 | GET | `/api/projects/:slug` | 项目状态、交接物、决定、审计、门禁状态，以及 Main / Planner / 各 worker 的分工与当前动作 |
 | GET | `/api/projects/:slug/export` | 按工作副本目录结构导出全部 Markdown，可复制到资料库 `docs/company/projects/<slug>/` |
 | POST | `/api/projects/:slug/decisions` | CEO 决定 `{id, outcome, note, limit?, confirm: slug}` |
 | POST | `/api/projects/:slug/regenerate` | 重做某阶段交接物 `{stage, keys?}`，同样受门禁约束 |
-| POST | `/api/projects/:slug/actions` | 请求对外动作 `{kind: public_deploy \| ad_spend \| external_quote}`；未批准返回 403，批准也只登记 |
+| POST | `/api/projects/:slug/actions` | 执行对外动作 `{kind, note?, recipient?, amount?}`；未批准返回 403，批准后真正执行，失败时说明原因 |
 | POST | `/api/projects/:slug/engineering` | 研发流水线：`{op: "start", confirm, repoUrl?, repoName?}` 启动或重试；`{op: "refresh"}` 立即同步 Cursor 进度和 PR 的 CI；`{op: "record-test", confirm, verdict: "通过"|"不通过", note}` 测试岗登记结论（不通过即退回研发）；`{op: "record-deploy", confirm, url, note?}` 登记内部预览地址 |
 
 ## 代码结构
@@ -170,6 +175,7 @@ src/domain/catalog.ts     交接物定义、依赖与写作要求
 src/domain/render.ts      README / STATUS / CEO 决定记录的渲染
 src/llm.ts                Workers AI 调用、DeepSeek 备用、按 worker 提示词生成、模板回退
 src/engineering.ts        GitHub 建仓、Cursor Cloud Agents 调用、研发任务书
+src/external/             D2 公开部署、D3 投放、D4 报价收款的真实执行
 src/notion.ts             可选 Notion 同步
 templates/                交接物模板原文；改完执行 npm run templates 重新生成 src/templates.generated.ts
 public/                   CEO 控制台（原生 HTML/JS）
@@ -190,7 +196,7 @@ test/                     测试
 
 ## 目前不做什么
 
-- 系统不自动部署产品，也不公开上线；产品部署由运维手动执行后登记。
+- 内部预览仍由运维登记；公开上线只在测试通过且 CEO 批准 D2 之后由系统执行。
 - 竞品调研和监控不联网，只基于模型知识，所有竞品信息标「待核实」，需要人工按公开来源核对。
 - 不自动定时生成周报（避免无人值守地消耗模型额度）；周报在 build 阶段生成一份，可手动重做。
-- 不接入支付、广告平台、邮箱，不对外发送任何内容。
+- 未批准时不投放、不报价、不收款。批准后若广告、发信或收款通道未配置，会失败并写明缺什么。

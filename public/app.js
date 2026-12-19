@@ -38,6 +38,9 @@ const TOOL_LABEL = {
   cursor: "Cursor",
   "record-test": "登记测试结论",
   "record-deploy": "登记内部预览",
+  "public-deploy": "公开部署",
+  "ad-spend": "投放接口",
+  "external-quote": "报价与收款",
 };
 
 const STATUS_LABEL = { idle: "待命", working: "进行中", waiting: "等待", blocked: "门禁拦住" };
@@ -141,6 +144,9 @@ async function loadHealth() {
     el("span", {}, h.deepseekConfigured ? "备用：DeepSeek" : "备用：未配置"),
     el("span", {}, h.cursorConfigured ? "研发：Cursor" : "研发：未配置 Cursor"),
     el("span", {}, h.notion ? "Notion：同步中" : "Notion：未配置"),
+    el("span", {}, h.cloudflareDeployConfigured ? "公开部署：已配置" : "公开部署：缺 Cloudflare 凭据"),
+    el("span", {}, h.adsConfigured ? "投放：已配置" : "投放：缺广告账户"),
+    el("span", {}, h.quoteConfigured ? "报价收款：已配置" : "报价收款：缺通道"),
   );
 }
 
@@ -170,6 +176,7 @@ async function openProject(slug) {
   clearTimeout(pollTimer);
   if (current.project.job === "running") pollTimer = setTimeout(() => openProject(slug), 2500);
   else if (["creating-repo", "coding", "committed"].includes(current.engineering.status)) pollTimer = setTimeout(() => openProject(slug), 30000);
+  else if (current.executions?.public_deploy?.status === "running") pollTimer = setTimeout(() => openProject(slug), 5000);
 }
 
 function renderDetail() {
@@ -204,7 +211,7 @@ function renderDetail() {
   renderHarness(f, harness);
 
   renderDecisionForm(f, project, pending);
-  renderActions(f, externalActions);
+  renderActions(f, externalActions, current.executions);
   renderRegen(f, project);
   renderEngineering(f, project, current.engineering);
   renderDocs(f, handoffs, workspace);
@@ -254,17 +261,24 @@ function renderDecisionForm(f, project, pending) {
   });
 }
 
-function renderActions(f, checks) {
+function renderActions(f, checks, executions) {
   const box = f("actions");
   f("action-msg").textContent = actionMsg;
+  const execBox = f("executions");
+  execBox.replaceChildren();
   for (const [kind, title] of Object.entries(ACTIONS)) {
     const c = checks[kind];
+    const ex = executions?.[kind];
+    if (ex && ex.status !== "idle") {
+      execBox.append(el("li", {}, `${title}：${ex.status} — ${ex.message}${ex.url ? `（${ex.url}）` : ""}`));
+    }
     box.append(
       el(
         "div",
         { class: `action ${c.allowed ? "allowed" : ""}` },
         el("strong", {}, `${title}（${c.decision}）`),
         el("p", {}, c.reason),
+        ex && ex.status !== "idle" ? el("p", {}, `执行结果：${ex.message}`) : el("p", {}, "尚未执行"),
         el(
           "button",
           {
@@ -278,12 +292,12 @@ function renderActions(f, checks) {
                 });
                 actionMsg = r.message;
               } catch (err) {
-                actionMsg = `已拒绝：${err.message}`;
+                actionMsg = `执行失败：${err.message}`;
               }
               await openProject(current.project.slug);
             },
           },
-          "请求执行",
+          "执行",
         ),
       ),
     );
@@ -357,6 +371,7 @@ function renderEngineering(f, project, eng) {
   if (eng.fixRounds) facts.append(el("li", {}, `退回研发次数：${eng.fixRounds}`));
   if (eng.testNote) facts.append(el("li", {}, `测试记录：${eng.testNote}`));
   fact("内部预览（非公开上线）", eng.deployUrl);
+  fact("公开上线", eng.publicUrl);
   if (eng.summary) facts.append(el("li", {}, `研发说明：${eng.summary}`));
 
   const errBox = f("eng-error");
@@ -417,6 +432,7 @@ function renderDocs(f, handoffs, workspace) {
     { id: "README.md", title: "README", sub: "项目登记", content: workspace["README.md"] },
     { id: "STATUS.md", title: "STATUS", sub: "阶段与阻塞", content: workspace["STATUS.md"] },
     { id: "decisions/ceo-decisions.md", title: "CEO 决定记录", sub: "D1–D5", content: workspace["decisions/ceo-decisions.md"] },
+    { id: "decisions/external-executions.md", title: "对外动作执行记录", sub: "批准后的真实执行结果", content: workspace["decisions/external-executions.md"] },
   ];
   const show = (doc, li) => {
     selectedDoc = doc.id;

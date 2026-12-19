@@ -150,7 +150,7 @@ describe("研发任务书", () => {
       { slug: "agent", name: "孔夫子", idea: "跟人交流，给人生建议" },
       [h("idea-card", "想法卡内容"), h("requirements-acceptance", "A1 能对话"), h("engineering-delivery", "Worker 方案")],
     );
-    for (const s of ["slug：agent", "跟人交流，给人生建议", "A1 能对话", "Worker 方案", "ACCESS_TOKEN", "不要执行 wrangler deploy", "不要把任何密钥"]) {
+    for (const s of ["slug：agent", "跟人交流，给人生建议", "A1 能对话", "Worker 方案", "ACCESS_TOKEN", "PUBLIC_ACCESS", "不要执行 wrangler deploy", "不要把任何密钥"]) {
       expect(prompt).toContain(s);
     }
   });

@@ -139,6 +139,9 @@ export interface EngineeringState {
   deployUrl: string | null;
   deployNote: string | null;
   deployedAt: string | null;
+  /** D2 批准后公开部署的地址。 */
+  publicUrl: string | null;
+  publicDeployedAt: string | null;
   updatedAt: string | null;
 }
 
@@ -162,6 +165,8 @@ export const EMPTY_ENGINEERING: EngineeringState = {
   deployUrl: null,
   deployNote: null,
   deployedAt: null,
+  publicUrl: null,
+  publicDeployedAt: null,
   updatedAt: null,
 };
 

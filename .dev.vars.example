@@ -11,3 +11,22 @@ CEO_TOKEN=change-me-local-token
 # 可选：CEO 批准开发后，研发流水线建仓并让 Cursor 写代码。本地配置后会真的调用 GitHub 和 Cursor（产生费用）。
 # CURSOR_API_KEY=
 # GITHUB_TOKEN=
+
+# 可选：D2 批准后，把产品公开部署到本项目自己的 Cloudflare Worker。
+# CLOUDFLARE_API_TOKEN=
+# CLOUDFLARE_ACCOUNT_ID=
+
+# 可选：D3 批准后，在预算内调用广告投放接口。缺任何一项都会明确失败，不会假装已投放。
+# ADS_API_URL=
+# ADS_API_TOKEN=
+# ADS_ACCOUNT_ID=
+
+# 可选：D4 批准后对外报价。发信和收款通道都要接通。
+# RESEND_API_KEY=
+# QUOTE_FROM_EMAIL=
+# QUOTE_RECIPIENT=
+# STRIPE_SECRET_KEY=
+# EMAIL_API_URL=
+# EMAIL_API_TOKEN=
+# PAYMENT_API_URL=
+# PAYMENT_API_TOKEN=
