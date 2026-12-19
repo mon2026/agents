@@ -1,0 +1,173 @@
+import { getAgentByName } from "agents";
+import { DECISION_OUTCOMES, EXTERNAL_ACTION_DECISION, type DecisionId, type ExternalActionKind } from "./domain/types";
+import { notionEnabled } from "./notion";
+import type { Result } from "./agents/project";
+
+export { CompanyAgent } from "./agents/company";
+export { ProjectAgent } from "./agents/project";
+
+const SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+const MAX_IDEA = 4000;
+const MAX_NAME = 80;
+const MAX_NOTE = 2000;
+
+function json(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: {
+      "Content-Type": "application/json; charset=utf-8",
+      "Cache-Control": "no-store",
+      "X-Content-Type-Options": "nosniff",
+    },
+  });
+}
+
+function error(status: number, message: string): Response {
+  return json({ error: message }, status);
+}
+
+function fromResult<T>(r: Result<T>, status = 200): Response {
+  return r.ok ? json(r.value, status) : error(r.status, r.error);
+}
+
+async function sha256(s: string): Promise<ArrayBuffer> {
+  return crypto.subtle.digest("SHA-256", new TextEncoder().encode(s));
+}
+
+async function isCeo(request: Request, env: Env): Promise<boolean> {
+  const expected = env.CEO_TOKEN;
+  if (!expected) return false;
+  const header = request.headers.get("Authorization") ?? "";
+  const given = header.startsWith("Bearer ") ? header.slice(7) : "";
+  const [a, b] = await Promise.all([sha256(given), sha256(expected)]);
+  return crypto.subtle.timingSafeEqual(a, b);
+}
+
+export function makeSlug(raw: string | undefined, name: string): string {
+  if (raw?.trim()) return raw.trim();
+  const base = name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 40)
+    .replace(/-+$/, "");
+  if (base.length >= 3) return base;
+  const rand = crypto.getRandomValues(new Uint8Array(3));
+  return `idea-${[...rand].map((b) => b.toString(16).padStart(2, "0")).join("")}`;
+}
+
+async function readJson(request: Request): Promise<Record<string, unknown> | null> {
+  if (!request.headers.get("Content-Type")?.includes("application/json")) return null;
+  try {
+    const body = await request.json();
+    return body && typeof body === "object" ? (body as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
+
+const str = (v: unknown) => (typeof v === "string" ? v : "");
+
+async function project(env: Env, slug: string) {
+  return getAgentByName(env.ProjectAgent, slug);
+}
+
+async function handleApi(request: Request, env: Env, url: URL): Promise<Response> {
+  const parts = url.pathname.split("/").filter(Boolean).slice(1);
+  const method = request.method;
+
+  if (parts[0] === "health" && method === "GET") {
+    return json({
+      ok: true,
+      llm: env.LLM_MODE === "template" ? "template" : "workers-ai",
+      model: env.AI_MODEL,
+      notion: notionEnabled(env),
+      ceoTokenConfigured: Boolean(env.CEO_TOKEN),
+    });
+  }
+
+  if (!env.CEO_TOKEN) return error(503, "服务端未配置 CEO_TOKEN，控制台不可用");
+  if (!(await isCeo(request, env))) return error(401, "需要 CEO 令牌");
+
+  if (parts[0] !== "projects") return error(404, "没有这个接口");
+  const hq = await getAgentByName(env.CompanyAgent, "hq");
+
+  if (parts.length === 1) {
+    if (method === "GET") return json(await hq.list());
+    if (method !== "POST") return error(405, "不支持的方法");
+    const body = await readJson(request);
+    if (!body) return error(400, "请求体必须是 JSON");
+    const name = str(body.name).trim();
+    const idea = str(body.idea).trim();
+    if (!name || name.length > MAX_NAME) return error(400, `想法名称必填，最多 ${MAX_NAME} 字`);
+    if (!idea || idea.length > MAX_IDEA) return error(400, `想法原文必填，最多 ${MAX_IDEA} 字`);
+    const slug = makeSlug(str(body.slug), name);
+    if (!SLUG_RE.test(slug) || slug.length > 40) {
+      return error(400, "slug 只能用小写英文、数字和连字符，最多 40 字符");
+    }
+    const now = new Date().toISOString();
+    if (!(await hq.reserve(slug, name, now))) return error(409, `slug「${slug}」已被占用，请换一个`);
+    const stub = await project(env, slug);
+    const r = await stub.init({ slug, name, idea });
+    if (!r.ok) await hq.release(slug);
+    return fromResult(r, 201);
+  }
+
+  const slug = parts[1];
+  if (!SLUG_RE.test(slug) || !(await hq.has(slug))) return error(404, "项目不存在");
+  const stub = await project(env, slug);
+  const action = parts[2];
+
+  if (!action && method === "GET") return fromResult(await stub.snapshot());
+
+  if (action === "export" && method === "GET") {
+    const r = await stub.snapshot();
+    return r.ok ? json({ slug, files: r.value.workspace }) : error(r.status, r.error);
+  }
+
+  if (method !== "POST") return error(405, "不支持的方法");
+  const body = await readJson(request);
+  if (!body) return error(400, "请求体必须是 JSON");
+
+  if (action === "decisions") {
+    const id = str(body.id) as DecisionId;
+    if (!(id in DECISION_OUTCOMES)) return error(400, "未知的决定编号");
+    // CEO 必须手动输入本项目 slug 作为确认，防止误点或跨项目拍板。
+    if (str(body.confirm) !== slug) return error(400, "请输入本项目 slug 以确认这是 CEO 的明确决定");
+    const note = str(body.note);
+    if (note.length > MAX_NOTE) return error(400, `CEO 原文最多 ${MAX_NOTE} 字`);
+    return fromResult(
+      await stub.decide({ id, outcome: str(body.outcome), note, limit: str(body.limit) || undefined }),
+    );
+  }
+
+  if (action === "regenerate") {
+    const stage = str(body.stage);
+    if (!["intake", "feasibility", "build"].includes(stage)) return error(400, "stage 不合法");
+    const keys = Array.isArray(body.keys) ? body.keys.filter((k): k is string => typeof k === "string") : undefined;
+    return fromResult(await stub.regenerate({ stage: stage as "intake" | "feasibility" | "build", keys }));
+  }
+
+  if (action === "actions") {
+    const kind = str(body.kind) as ExternalActionKind;
+    if (!(kind in EXTERNAL_ACTION_DECISION)) return error(400, "未知的对外动作");
+    return fromResult(await stub.requestExternalAction({ kind, note: str(body.note).slice(0, MAX_NOTE) }));
+  }
+
+  return error(404, "没有这个接口");
+}
+
+export default {
+  async fetch(request, env): Promise<Response> {
+    const url = new URL(request.url);
+    if (url.pathname.startsWith("/api/")) {
+      try {
+        return await handleApi(request, env, url);
+      } catch (err) {
+        console.error(JSON.stringify({ msg: "api error", path: url.pathname, error: String(err) }));
+        return error(500, "服务端错误");
+      }
+    }
+    return env.ASSETS.fetch(request);
+  },
+} satisfies ExportedHandler<Env>;

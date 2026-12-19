@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>虚拟软件公司 · CEO 控制台</title>
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">虚拟软件公司 <span>CEO 控制台</span></div>
+    <div id="health" class="health"></div>
+    <button id="logout" class="ghost hidden" type="button">退出</button>
+  </header>
+
+  <section id="login" class="card narrow hidden">
+    <h2>输入 CEO 令牌</h2>
+    <p class="muted">令牌只保存在本浏览器标签页（sessionStorage）。本地开发默认值见 <code>.dev.vars</code>。</p>
+    <form id="login-form">
+      <input id="token" type="password" autocomplete="current-password" placeholder="CEO_TOKEN" required />
+      <button type="submit">进入</button>
+    </form>
+    <p id="login-error" class="error"></p>
+  </section>
+
+  <main id="app" class="layout hidden">
+    <aside class="sidebar">
+      <form id="idea-form" class="card">
+        <h2>提交新想法</h2>
+        <label>想法名称<input name="name" maxlength="80" required placeholder="例如：发票催收提醒" /></label>
+        <label>短名 slug（可选）<input name="slug" maxlength="40" pattern="[a-z0-9]+(-[a-z0-9]+)*" placeholder="invoice-reminder" /></label>
+        <label>想法原文<textarea name="idea" rows="6" maxlength="4000" required placeholder="给谁用、解决什么、怎样才算值得继续"></textarea></label>
+        <button type="submit">登记为独立项目</button>
+        <p id="idea-error" class="error"></p>
+      </form>
+      <div class="card">
+        <h2>项目</h2>
+        <ul id="projects" class="project-list"></ul>
+      </div>
+    </aside>
+
+    <section id="detail" class="detail">
+      <div class="card empty">在左侧提交想法，或选择一个项目。</div>
+    </section>
+  </main>
+
+  <template id="detail-tpl">
+    <div class="card">
+      <div class="title-row">
+        <h1 data-f="name"></h1>
+        <code data-f="slug"></code>
+      </div>
+      <ol class="stages" data-f="stages"></ol>
+      <p class="job" data-f="job"></p>
+      <p class="muted" data-f="idea"></p>
+    </div>
+
+    <div class="card gate" data-f="pending-card">
+      <h2>等待 CEO 拍板</h2>
+      <p class="muted">每个决定都要写 CEO 原文，并手动输入本项目 slug 确认。没有你的明确批准，agent 不会开发、上线、花钱或对外报价。</p>
+      <form data-f="decision-form" class="decision-form">
+        <label>决定<select name="id"></select></label>
+        <label>结论<select name="outcome"></select></label>
+        <label data-f="limit-label" class="hidden"><span data-f="limit-title">上限</span><input name="limit" maxlength="200" /></label>
+        <label class="wide">CEO 原文<textarea name="note" rows="2" maxlength="2000" required></textarea></label>
+        <label>输入 slug 确认<input name="confirm" required autocomplete="off" /></label>
+        <button type="submit">记录决定</button>
+        <p class="error wide" data-f="decision-error"></p>
+      </form>
+    </div>
+
+    <div class="card">
+      <h2>对外动作门禁</h2>
+      <p class="muted">系统永远不会自动执行这些动作。即使获批，也只登记执行请求，由你在真实账号中手动操作。</p>
+      <div class="actions" data-f="actions"></div>
+      <p class="muted" data-f="action-msg"></p>
+    </div>
+
+    <div class="card">
+      <div class="title-row">
+        <h2>交接物</h2>
+        <div class="row-buttons" data-f="regen"></div>
+      </div>
+      <div class="docs">
+        <ul class="doc-list" data-f="doc-list"></ul>
+        <article class="doc-view" data-f="doc-view"><p class="muted">选择一份交接物查看。</p></article>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>审计记录</h2>
+      <ul class="audit" data-f="audit"></ul>
+    </div>
+  </template>
+
+  <script src="/app.js" type="module"></script>
+</body>
+</html>

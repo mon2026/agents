@@ -1,0 +1,27 @@
+{
+  "name": "virtual-software-company",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev --env offline",
+    "dev:ai": "wrangler dev",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "templates": "node scripts/build-templates.mjs",
+    "types": "wrangler types --strict-vars=false",
+    "check": "npm run typecheck && npm test && npm run check:deploy",
+    "check:deploy": "wrangler deploy --dry-run --env=\"\" --outdir dist"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/client": "^2.4.0",
+    "agents": "^0.37.1"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-plugin": "^1.13.0",
+    "@cloudflare/workers-types": "^5.20261217.1",
+    "typescript": "^5.9.3",
+    "vitest": "~4.1.0",
+    "wrangler": "^4.176.0"
+  }
+}

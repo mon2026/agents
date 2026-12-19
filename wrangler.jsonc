@@ -1,0 +1,57 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "virtual-software-company",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-16",
+  "compatibility_flags": ["nodejs_compat"],
+  // 部署前保持关闭：不生成公开的 *.workers.dev 地址与预览地址。公开访问须 CEO 批准后再决定入口（例如 Cloudflare Access 保护的自定义域名）。
+  "workers_dev": false,
+  "preview_urls": false,
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "run_worker_first": ["/api/*"]
+  },
+  "durable_objects": {
+    "bindings": [
+      { "name": "CompanyAgent", "class_name": "CompanyAgent" },
+      { "name": "ProjectAgent", "class_name": "ProjectAgent" }
+    ]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["CompanyAgent", "ProjectAgent"] }],
+  "ai": { "binding": "AI", "remote": true },
+  "vars": {
+    "LLM_MODE": "workers-ai",
+    "AI_MODEL": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+    "NOTION_PARENT_PAGE_ID": "43b5ada3efdd817d8954f6332238820e"
+  },
+  "secrets": {
+    "required": ["CEO_TOKEN"]
+  },
+  "observability": {
+    "enabled": true,
+    "traces": { "enabled": true }
+  },
+  "env": {
+    // 本地离线环境：没有 Workers AI 绑定，不需要登录 Cloudflare，交接物为模板占位稿，零费用。
+    // npm run dev 与测试都用它；不要用它部署。
+    "offline": {
+      "workers_dev": false,
+      "preview_urls": false,
+      "durable_objects": {
+        "bindings": [
+          { "name": "CompanyAgent", "class_name": "CompanyAgent" },
+          { "name": "ProjectAgent", "class_name": "ProjectAgent" }
+        ]
+      },
+      "vars": {
+        "LLM_MODE": "template",
+        "AI_MODEL": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+        "NOTION_PARENT_PAGE_ID": "43b5ada3efdd817d8954f6332238820e"
+      },
+      "secrets": {
+        "required": ["CEO_TOKEN"]
+      }
+    }
+  }
+}

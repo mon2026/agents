@@ -1,0 +1,209 @@
+import { exports } from "cloudflare:workers";
+import { describe, expect, it } from "vitest";
+import { handoffsForStage } from "../src/domain/catalog";
+import type { ProjectSnapshot } from "../src/agents/project";
+
+const TOKEN = "test-ceo-token";
+const BASE = "http://localhost";
+
+async function call(path: string, init: { method?: string; body?: unknown; token?: string | null } = {}) {
+  const headers: Record<string, string> = {};
+  if (init.token !== null) headers.Authorization = `Bearer ${init.token ?? TOKEN}`;
+  if (init.body !== undefined) headers["Content-Type"] = "application/json";
+  const res = await exports.default.fetch(`${BASE}/api${path}`, {
+    method: init.method ?? (init.body !== undefined ? "POST" : "GET"),
+    headers,
+    body: init.body === undefined ? undefined : JSON.stringify(init.body),
+  });
+  return { status: res.status, body: (await res.json()) as Record<string, unknown> & { error?: string } };
+}
+
+async function snapshot(slug: string): Promise<ProjectSnapshot> {
+  const r = await call(`/projects/${slug}`);
+  expect(r.status).toBe(200);
+  return r.body as unknown as ProjectSnapshot;
+}
+
+/** 岗位工作在 Agent 的持久队列里异步执行；等它跑完并到达预期阶段。 */
+async function waitFor(slug: string, stage: string): Promise<ProjectSnapshot> {
+  for (let i = 0; i < 100; i++) {
+    const s = await snapshot(slug);
+    if (s.project.job !== "running" && s.project.stage === stage) return s;
+    if (s.project.job === "error") throw new Error(s.project.lastError ?? "job error");
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  throw new Error(`等待 ${slug} 进入 ${stage} 超时`);
+}
+
+async function submit(slug: string, name = "发票催收提醒") {
+  return call("/projects", {
+    body: { slug, name, idea: "给小微企业财务用，自动提醒客户逾期发票。三个月内 10 家付费就继续。" },
+  });
+}
+
+const decide = (slug: string, body: Record<string, string>) =>
+  call(`/projects/${slug}/decisions`, { body: { confirm: slug, ...body } });
+
+describe("鉴权", () => {
+  it("health 不需要令牌，且不泄露令牌", async () => {
+    const r = await call("/health", { token: null });
+    expect(r.status).toBe(200);
+    expect(r.body).toMatchObject({ ok: true, llm: "template", notion: false, ceoTokenConfigured: true });
+    expect(JSON.stringify(r.body)).not.toContain(TOKEN);
+  });
+
+  it("没有或错误的 CEO 令牌一律 401", async () => {
+    expect((await call("/projects", { token: null })).status).toBe(401);
+    expect((await call("/projects", { token: "wrong" })).status).toBe(401);
+    expect((await call("/projects", { body: { name: "x", idea: "y" }, token: "wrong" })).status).toBe(401);
+  });
+
+  it("不暴露 Agents SDK 的默认 /agents 路由", async () => {
+    const res = await exports.default.fetch(`${BASE}/agents/project-agent/anything`);
+    expect(res.status).toBe(404);
+  });
+});
+
+describe("想法登记", () => {
+  it("校验输入并保证 slug 唯一", async () => {
+    expect((await call("/projects", { body: { name: "", idea: "x" } })).status).toBe(400);
+    expect((await call("/projects", { body: { name: "x", idea: "y", slug: "Bad Slug!" } })).status).toBe(400);
+    expect((await submit("dup-check")).status).toBe(201);
+    const again = await submit("dup-check", "另一个想法");
+    expect(again.status).toBe(409);
+    await waitFor("dup-check", "feasibility");
+  });
+
+  it("中文名称没有 slug 时自动生成", async () => {
+    const r = await call("/projects", { body: { name: "中文想法", idea: "测试" } });
+    expect(r.status).toBe(201);
+    expect(r.body.slug).toMatch(/^idea-[0-9a-f]{6}$/);
+  });
+});
+
+describe("从想法到 CEO 门禁的完整链路", () => {
+  const slug = "invoice-reminder";
+
+  it("提交想法后自动产出想法卡、竞品调研、监控名单与基线、可行性备忘录，并停在 D1", async () => {
+    const r = await submit(slug);
+    expect(r.status).toBe(201);
+    expect(r.body.stage).toBe("intake");
+
+    const s = await waitFor(slug, "feasibility");
+    expect(s.handoffs.map((h) => h.key).sort()).toEqual(
+      ["baseline", "competitor-research", "feasibility", "idea-card", "watchlist"].sort(),
+    );
+    expect(s.pending).toEqual(["D1"]);
+    for (const h of s.handoffs) {
+      expect(h.content).toContain(`\`${slug}\``);
+      expect(h.content).toContain("草稿，未经 CEO 批准不得对外使用");
+    }
+    const roles = new Set(s.handoffs.map((h) => h.role));
+    expect([...roles].sort()).toEqual(["monitor", "product", "research"]);
+    expect(s.workspace["STATUS.md"]).toContain("等待 CEO 决定 D1");
+    expect(s.workspace["README.md"]).toContain("GitHub 待建");
+  });
+
+  it("未经 CEO 批准，build 岗位不能开工，对外动作全部拒绝", async () => {
+    const regen = await call(`/projects/${slug}/regenerate`, { body: { stage: "build" } });
+    expect(regen.status).toBe(403);
+    for (const kind of ["public_deploy", "ad_spend", "external_quote"]) {
+      const a = await call(`/projects/${slug}/actions`, { body: { kind } });
+      expect(a.status).toBe(403);
+    }
+    const s = await snapshot(slug);
+    expect(s.handoffs.some((h) => h.key === "engineering-delivery")).toBe(false);
+  });
+
+  it("决定必须写原文并手动输入 slug 确认", async () => {
+    expect((await call(`/projects/${slug}/decisions`, { body: { id: "D1", outcome: "做", note: "做" } })).status).toBe(400);
+    expect(
+      (await call(`/projects/${slug}/decisions`, { body: { id: "D1", outcome: "做", note: "做", confirm: "other" } })).status,
+    ).toBe(400);
+    expect((await decide(slug, { id: "D1", outcome: "做", note: "" })).status).toBe(400);
+    expect((await decide(slug, { id: "D2", outcome: "批准", note: "上线" })).status).toBe(409);
+  });
+
+  it("CEO 批准开发后，各岗位生成 build 阶段交接物草稿并进入 ceo-external", async () => {
+    const r = await decide(slug, { id: "D1", outcome: "做", note: "批准开发第一期" });
+    expect(r.status).toBe(200);
+    expect(r.body.stage).toBe("build");
+
+    const s = await waitFor(slug, "ceo-external");
+    const keys = new Set(s.handoffs.map((h) => h.key));
+    for (const def of handoffsForStage("build")) expect(keys.has(def.key)).toBe(true);
+    expect(s.handoffs.length).toBe(18);
+    expect(new Set(s.handoffs.map((h) => h.role)).size).toBe(8);
+    expect(s.pending).toEqual(["D2", "D3", "D4"]);
+    expect(s.workspace["decisions/ceo-decisions.md"]).toContain("CEO 原文：批准开发第一期");
+    expect(s.project.testVerdict).toBe("未测试");
+  });
+
+  it("对外决定：测试未通过不能批准上线；投放必须写预算上限", async () => {
+    const d2 = await decide(slug, { id: "D2", outcome: "批准", note: "上线" });
+    expect(d2.status).toBe(409);
+    expect(d2.body.error).toContain("测试");
+    expect((await decide(slug, { id: "D3", outcome: "批准", note: "试投" })).status).toBe(400);
+    expect((await decide(slug, { id: "D2", outcome: "不批准", note: "等产品做出来" })).status).toBe(200);
+    expect((await snapshot(slug)).project.stage).toBe("ceo-external");
+  });
+
+  it("批准后对外动作只登记、不执行；未批准的仍被拒绝", async () => {
+    const d3 = await decide(slug, { id: "D3", outcome: "批准", note: "两周试投", limit: "500 元" });
+    expect(d3.status).toBe(200);
+    expect(d3.body.stage).toBe("operate");
+
+    const ok = await call(`/projects/${slug}/actions`, { body: { kind: "ad_spend" } });
+    expect(ok.status).toBe(200);
+    expect(ok.body.executed).toBe(false);
+    expect(String(ok.body.message)).toContain("系统不会自动执行");
+
+    expect((await call(`/projects/${slug}/actions`, { body: { kind: "external_quote" } })).status).toBe(403);
+    expect((await call(`/projects/${slug}/actions`, { body: { kind: "public_deploy" } })).status).toBe(403);
+
+    const s = await snapshot(slug);
+    expect(s.workspace["decisions/ceo-decisions.md"]).toContain("批准预算上限：500 元");
+    expect(s.audit.some((a) => a.event.includes("拒绝对外动作"))).toBe(true);
+  });
+
+  it("停止后不再派工、不再接受决定", async () => {
+    expect((await decide(slug, { id: "D5", outcome: "停止", note: "先停" })).status).toBe(200);
+    expect((await snapshot(slug)).project.stage).toBe("stopped");
+    expect((await call(`/projects/${slug}/regenerate`, { body: { stage: "build" } })).status).toBe(409);
+    expect((await decide(slug, { id: "D5", outcome: "继续", note: "恢复" })).status).toBe(409);
+    expect((await call(`/projects/${slug}/actions`, { body: { kind: "ad_spend" } })).status).toBe(403);
+  });
+});
+
+describe("项目之间互不混用", () => {
+  it("A 项目的批准不影响 B 项目", async () => {
+    await submit("proj-a", "想法 A");
+    await submit("proj-b", "想法 B");
+    await waitFor("proj-a", "feasibility");
+    await waitFor("proj-b", "feasibility");
+    expect((await decide("proj-a", { id: "D1", outcome: "做", note: "A 做" })).status).toBe(200);
+    expect((await call("/projects/proj-a/decisions", { body: { id: "D1", outcome: "做", note: "x", confirm: "proj-b" } })).status).toBe(400);
+
+    const b = await snapshot("proj-b");
+    expect(b.project.stage).toBe("feasibility");
+    expect(b.decisions).toEqual([]);
+    expect((await call("/projects/proj-b/regenerate", { body: { stage: "build" } })).status).toBe(403);
+    for (const h of b.handoffs) expect(h.content).not.toContain("proj-a");
+
+    await waitFor("proj-a", "ceo-external");
+    const list = await call("/projects");
+    const stages = Object.fromEntries((list.body as unknown as { slug: string; stage: string }[]).map((p) => [p.slug, p.stage]));
+    expect(stages["proj-a"]).toBe("ceo-external");
+    expect(stages["proj-b"]).toBe("feasibility");
+  });
+
+  it("改方向后重做可行性，并重新等待 D1", async () => {
+    await submit("pivot-me", "想转向的想法");
+    await waitFor("pivot-me", "feasibility");
+    expect((await decide("pivot-me", { id: "D1", outcome: "改方向", note: "改成面向自由职业者" })).status).toBe(200);
+    expect((await call("/projects/pivot-me/regenerate", { body: { stage: "feasibility" } })).status).toBe(200);
+    const s = await waitFor("pivot-me", "feasibility");
+    expect(s.pending).toEqual(["D1"]);
+    expect(s.audit.filter((a) => a.event === "交出可行性备忘录").length).toBe(2);
+  });
+});
