@@ -127,6 +127,24 @@ export function assertCanGenerate(
   }
 }
 
+/** 研发流水线（建仓、Cursor 写代码）开工前的门禁：D1「做」且需求与研发计划已齐。 */
+export function assertCanStartEngineering(
+  project: Pick<ProjectState, "stage">,
+  history: Decision[],
+  present: ReadonlySet<string>,
+): void {
+  if (project.stage === "stopped") throw new GateError("项目已停止，研发不得开工", 409);
+  if (!isApproved(history, "D1")) {
+    throw new GateError("CEO 尚未批准开发（D1 不是「做」），不得建仓或写代码");
+  }
+  if (!["build", "ceo-external", "operate"].includes(project.stage)) {
+    throw new GateError(`当前阶段 ${project.stage} 不能启动研发`, 409);
+  }
+  for (const key of ["requirements-acceptance", "engineering-delivery"]) {
+    if (!present.has(key)) throw new GateError("第一期需求与验收、研发计划尚未完成，研发不能开工", 409);
+  }
+}
+
 export interface ExternalActionCheck {
   allowed: boolean;
   decision: DecisionId;

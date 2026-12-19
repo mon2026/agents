@@ -4,3 +4,10 @@ CEO_TOKEN=change-me-local-token
 
 # 可选：配置后把交接物同步到 Notion「虚拟软件公司」总页下的项目页。不配置时照常运行。
 # NOTION_TOKEN=
+
+# 可选：Workers AI 不可用时写交接物的备用模型。
+# DEEPSEEK_KEY=
+
+# 可选：CEO 批准开发后，研发流水线建仓并让 Cursor 写代码。本地配置后会真的调用 GitHub 和 Cursor（产生费用）。
+# CURSOR_API_KEY=
+# GITHUB_TOKEN=

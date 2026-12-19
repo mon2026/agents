@@ -23,7 +23,9 @@
   "vars": {
     "LLM_MODE": "workers-ai",
     "AI_MODEL": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
-    "NOTION_PARENT_PAGE_ID": "43b5ada3efdd817d8954f6332238820e"
+    "NOTION_PARENT_PAGE_ID": "43b5ada3efdd817d8954f6332238820e",
+    "GITHUB_OWNER": "mon2026",
+    "COMPANY_REPO": "mon2026/agents"
   },
   "secrets": {
     "required": ["CEO_TOKEN"]
@@ -47,7 +49,9 @@
       "vars": {
         "LLM_MODE": "template",
         "AI_MODEL": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
-        "NOTION_PARENT_PAGE_ID": "43b5ada3efdd817d8954f6332238820e"
+        "NOTION_PARENT_PAGE_ID": "43b5ada3efdd817d8954f6332238820e",
+        "GITHUB_OWNER": "mon2026",
+        "COMPANY_REPO": "mon2026/agents"
       },
       "secrets": {
         "required": ["CEO_TOKEN"]

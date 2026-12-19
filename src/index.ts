@@ -83,6 +83,9 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
       model: env.AI_MODEL,
       notion: notionEnabled(env),
       ceoTokenConfigured: Boolean(env.CEO_TOKEN),
+      deepseekConfigured: Boolean(env.DEEPSEEK_KEY),
+      cursorConfigured: Boolean(env.CURSOR_API_KEY),
+      githubConfigured: Boolean(env.GITHUB_TOKEN),
     });
   }
 
@@ -152,6 +155,18 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
     const kind = str(body.kind) as ExternalActionKind;
     if (!(kind in EXTERNAL_ACTION_DECISION)) return error(400, "未知的对外动作");
     return fromResult(await stub.requestExternalAction({ kind, note: str(body.note).slice(0, MAX_NOTE) }));
+  }
+
+  if (action === "engineering") {
+    const op = str(body.op);
+    if (op === "refresh") return fromResult(await stub.refreshEngineering());
+    if (op !== "start" && op !== "record-deploy") return error(400, "op 只能是 start、refresh 或 record-deploy");
+    // 建仓、调用 Cursor（产生费用）和登记部署都要 CEO 手动输入 slug 确认。
+    if (str(body.confirm) !== slug) return error(400, "请输入本项目 slug 以确认");
+    if (op === "start") {
+      return fromResult(await stub.startEngineering({ repoUrl: str(body.repoUrl).slice(0, 200), repoName: str(body.repoName).slice(0, 100) }));
+    }
+    return fromResult(await stub.recordDeployment({ url: str(body.url).slice(0, 300), note: str(body.note).slice(0, MAX_NOTE) }));
   }
 
   return error(404, "没有这个接口");

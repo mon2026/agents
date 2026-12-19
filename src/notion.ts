@@ -63,7 +63,7 @@ export function markdownToBlocks(md: string): Block[] {
 export class NotionClient {
   constructor(
     private readonly token: string,
-    private readonly fetcher: typeof fetch = fetch,
+    private readonly fetcher: typeof fetch = (input, init) => fetch(input, init),
   ) {}
 
   private async call<T>(method: string, path: string, body?: unknown): Promise<T> {

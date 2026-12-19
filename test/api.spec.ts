@@ -48,8 +48,8 @@ describe("鉴权", () => {
   it("health 不需要令牌，且不泄露令牌", async () => {
     const r = await call("/health", { token: null });
     expect(r.status).toBe(200);
-    expect(r.body).toMatchObject({ ok: true, llm: "template", notion: false, ceoTokenConfigured: true });
-    expect(JSON.stringify(r.body)).not.toContain(TOKEN);
+    expect(r.body).toMatchObject({ ok: true, llm: "template", notion: false, ceoTokenConfigured: true, cursorConfigured: true, githubConfigured: true, deepseekConfigured: false });
+    expect(JSON.stringify(r.body)).not.toMatch(/test-ceo-token|test-cursor-key|test-github-token/);
   });
 
   it("没有或错误的 CEO 令牌一律 401", async () => {
@@ -205,5 +205,114 @@ describe("项目之间互不混用", () => {
     const s = await waitFor("pivot-me", "feasibility");
     expect(s.pending).toEqual(["D1"]);
     expect(s.audit.filter((a) => a.event === "交出可行性备忘录").length).toBe(2);
+  });
+});
+
+type Call = { method: string; url: string; auth: string | null; body: Record<string, unknown> | null };
+const outboundCalls = async (): Promise<Call[]> => (await fetch("https://mock.test/calls")).json();
+const engineering = (slug: string, body: Record<string, string>) =>
+  call(`/projects/${slug}/engineering`, { body: { confirm: slug, ...body } });
+
+async function waitForEngineering(slug: string, statuses: string[]): Promise<ProjectSnapshot> {
+  for (let i = 0; i < 100; i++) {
+    const s = await snapshot(slug);
+    if (statuses.includes(s.engineering.status)) return s;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  throw new Error(`等待 ${slug} 研发状态 ${statuses.join("/")} 超时`);
+}
+
+async function approvedProject(slug: string) {
+  expect((await submit(slug, `研发测试 ${slug}`)).status).toBe(201);
+  await waitFor(slug, "feasibility");
+  expect((await decide(slug, { id: "D1", outcome: "做", note: "批准开发" })).status).toBe(200);
+  await waitFor(slug, "ceo-external");
+}
+
+describe("研发流水线：建仓 → Cursor 写代码 → 内部预览", () => {
+  it("D1 之前不能启动研发", async () => {
+    await submit("eng-early", "还没批准的想法");
+    await waitFor("eng-early", "feasibility");
+    const r = await engineering("eng-early", { op: "start" });
+    expect(r.status).toBe(403);
+    expect((await snapshot("eng-early")).engineering.status).toBe("not-started");
+  });
+
+  it("CEO 批准开发后自动建独立私有仓库并让 Cursor 写代码，密钥不出现在任何返回里", async () => {
+    const slug = "eng-flow";
+    await approvedProject(slug);
+    const s = await waitForEngineering(slug, ["coding"]);
+    expect(s.engineering).toMatchObject({
+      repoUrl: `https://github.com/mon2026/${slug}`,
+      repoSource: "github-token",
+      cursorAgentUrl: expect.stringContaining("https://cursor.com/agents/bc-test-"),
+    });
+    expect(s.workspace["README.md"]).toContain(`GitHub https://github.com/mon2026/${slug}`);
+    expect(JSON.stringify(s)).not.toMatch(/test-cursor-key|test-github-token/);
+
+    const calls = await outboundCalls();
+    const create = calls.find((c) => c.method === "POST" && c.url.endsWith("/user/repos") && c.body?.name === slug)!;
+    expect(create.auth).toBe("Bearer test-github-token");
+    expect(create.body).toMatchObject({ private: true, auto_init: true });
+    const launch = calls.find((c) => c.url.endsWith("/v1/agents") && JSON.stringify(c.body).includes(`mon2026/${slug}`))!;
+    expect(launch.auth).toBe("Bearer test-cursor-key");
+    expect(launch.body).toMatchObject({ autoCreatePR: true, repos: [{ url: `https://github.com/mon2026/${slug}`, startingRef: "main" }] });
+    const prompt = (launch.body!.prompt as { text: string }).text;
+    expect(prompt).toContain(`slug：${slug}`);
+    expect(prompt).toContain("ACCESS_TOKEN");
+    expect(prompt).toContain("不要执行 wrangler deploy");
+    expect(prompt).toContain("第一期需求与验收");
+    expect(calls.some((c) => c.url.includes("mon2026/agents") && c.method === "POST")).toBe(false);
+
+    expect((await engineering(slug, { op: "start" })).status).toBe(409);
+  });
+
+  it("Cursor 完成后记录分支和 PR；登记内部预览不等于公开上线", async () => {
+    const slug = "eng-flow";
+    expect((await engineering(slug, { op: "record-deploy", url: "https://x.workers.dev" })).status).toBe(409);
+    const r = await call(`/projects/${slug}/engineering`, { body: { op: "refresh" } });
+    expect(r.status).toBe(200);
+    expect(r.body).toMatchObject({ status: "committed", branch: "cursor/mvp", prUrl: `https://github.com/mon2026/${slug}/pull/1` });
+
+    expect((await call(`/projects/${slug}/engineering`, { body: { op: "record-deploy", url: "https://x.workers.dev", confirm: "other" } })).status).toBe(400);
+    expect((await engineering(slug, { op: "record-deploy", url: "http://x.workers.dev" })).status).toBe(400);
+    const d = await engineering(slug, { op: "record-deploy", url: `https://${slug}.moncici.workers.dev/`, note: "内部试用" });
+    expect(d.status).toBe(200);
+    expect(d.body.deployUrl).toBe(`https://${slug}.moncici.workers.dev`);
+
+    const s = await snapshot(slug);
+    expect(s.workspace["STATUS.md"]).toContain("内部预览");
+    expect(s.workspace["STATUS.md"]).toContain("[x] Cursor 研发已提交最小可用代码");
+    expect(s.audit.some((a) => a.event === "登记内部预览部署（非公开上线）")).toBe(true);
+    expect((await call(`/projects/${slug}/actions`, { body: { kind: "public_deploy" } })).status).toBe(403);
+  });
+
+  it("仓库已存在时不抢用；CEO 只能指定公司账号下、不属于其他项目、不是公司系统的仓库", async () => {
+    const slug = "taken-repo";
+    await approvedProject(slug);
+    const failed = await waitForEngineering(slug, ["failed"]);
+    expect(failed.engineering.reason).toContain("已存在");
+
+    expect((await engineering(slug, { op: "start", repoUrl: "https://github.com/mon2026/agents" })).status).toBe(400);
+    expect((await engineering(slug, { op: "start", repoUrl: "https://github.com/someone/x" })).status).toBe(400);
+    const stolen = await engineering(slug, { op: "start", repoUrl: "https://github.com/mon2026/eng-flow" });
+    expect(stolen.status).toBe(409);
+    expect(stolen.body.error).toContain("其他项目");
+
+    const ok = await engineering(slug, { op: "start", repoUrl: "https://github.com/mon2026/taken-repo" });
+    expect(ok.status).toBe(200);
+    expect(ok.body).toMatchObject({ status: "coding", repoSource: "ceo-provided" });
+  });
+
+  it("Cursor 无法访问仓库时标记失败并说明原因", async () => {
+    const slug = "no-cursor-access";
+    await approvedProject(slug);
+    const s = await waitForEngineering(slug, ["failed"]);
+    expect(s.engineering.repoUrl).toBe(`https://github.com/mon2026/${slug}`);
+    expect(s.engineering.reason).toContain("Cursor 无法使用该仓库");
+  });
+
+  it("停止的项目不能启动研发", async () => {
+    expect((await engineering("invoice-reminder", { op: "start" })).status).toBe(409);
   });
 });

@@ -129,6 +129,8 @@ async function loadHealth() {
   if (!h) return;
   box.append(
     el("span", {}, h.llm === "workers-ai" ? `模型：Workers AI` : "模型：模板模式（离线）"),
+    el("span", {}, h.deepseekConfigured ? "备用：DeepSeek" : "备用：未配置"),
+    el("span", {}, h.cursorConfigured ? "研发：Cursor" : "研发：未配置 Cursor"),
     el("span", {}, h.notion ? "Notion：同步中" : "Notion：未配置"),
   );
 }
@@ -158,6 +160,7 @@ async function openProject(slug) {
   await loadProjects();
   clearTimeout(pollTimer);
   if (current.project.job === "running") pollTimer = setTimeout(() => openProject(slug), 2500);
+  else if (["creating-repo", "coding"].includes(current.engineering.status)) pollTimer = setTimeout(() => openProject(slug), 30000);
 }
 
 function renderDetail() {
@@ -192,6 +195,7 @@ function renderDetail() {
   renderDecisionForm(f, project, pending);
   renderActions(f, externalActions);
   renderRegen(f, project);
+  renderEngineering(f, project, current.engineering);
   renderDocs(f, handoffs, workspace);
 
   const auditList = f("audit");
@@ -303,6 +307,68 @@ function renderRegen(f, project) {
   if (["build", "ceo-external", "operate"].includes(project.stage)) add("重做 build 阶段草稿", "build");
 }
 
+function sourceLabel(h) {
+  if (h.source === "template") return "模板占位";
+  const who = h.source === "deepseek" ? "DeepSeek（备用）" : "Workers AI";
+  return h.model ? `${who} · ${h.model}` : who;
+}
+
+const ENG_LABEL = {
+  "not-started": "未开始（CEO 批准开发、需求和研发计划完成后自动启动）",
+  "waiting-config": "等待配置",
+  "creating-repo": "正在建立本项目独立仓库",
+  coding: "Cursor 研发 agent 正在写代码（每 2 分钟同步一次）",
+  committed: "已提交代码，等待测试和内部预览部署",
+  failed: "失败",
+};
+
+function safeLink(url) {
+  return /^https:\/\//.test(url || "") ? el("a", { href: url, target: "_blank", rel: "noopener noreferrer" }, url) : document.createTextNode(url || "");
+}
+
+function renderEngineering(f, project, eng) {
+  const card = f("engineering-card");
+  const approved = ["build", "ceo-external", "operate"].includes(project.stage);
+  if (!approved && eng.status === "not-started") return card.remove();
+  f("eng-status").textContent = `状态：${ENG_LABEL[eng.status] || eng.status}${eng.reason ? ` — ${eng.reason}` : ""}`;
+  f("eng-status").className = `job ${eng.status === "failed" ? "error" : eng.status === "coding" ? "running" : ""}`;
+  const facts = f("eng-facts");
+  const fact = (label, value) => value && facts.append(el("li", {}, `${label}：`, safeLink(value)));
+  fact("产品仓库", eng.repoUrl);
+  fact("Cursor 研发 agent", eng.cursorAgentUrl);
+  if (eng.runStatus) facts.append(el("li", {}, `Cursor 运行状态：${eng.runStatus}`));
+  if (eng.branch) facts.append(el("li", {}, `分支：${eng.branch}`));
+  fact("代码 PR", eng.prUrl);
+  fact("内部预览（非公开上线）", eng.deployUrl);
+  if (eng.summary) facts.append(el("li", {}, `研发说明：${eng.summary}`));
+
+  const errBox = f("eng-error");
+  const send = async (body) => {
+    errBox.textContent = "";
+    try {
+      await api(`/projects/${project.slug}/engineering`, { method: "POST", body: JSON.stringify(body) });
+      await openProject(project.slug);
+    } catch (err) {
+      errBox.textContent = err.message;
+    }
+  };
+  const startForm = f("eng-start");
+  if (["creating-repo", "coding", "committed"].includes(eng.status) || project.stage === "stopped") startForm.remove();
+  else startForm.addEventListener("submit", (e) => {
+    e.preventDefault();
+    send({ op: "start", ...Object.fromEntries(new FormData(startForm)) });
+  });
+  const deployForm = f("eng-deploy");
+  if (eng.status !== "committed" || project.stage === "stopped") deployForm.remove();
+  else deployForm.addEventListener("submit", (e) => {
+    e.preventDefault();
+    send({ op: "record-deploy", ...Object.fromEntries(new FormData(deployForm)) });
+  });
+  const refresh = f("eng-refresh");
+  if (eng.status !== "coding") refresh.remove();
+  else refresh.addEventListener("click", () => send({ op: "refresh" }));
+}
+
 function renderDocs(f, handoffs, workspace) {
   const list = f("doc-list");
   const view = f("doc-view");
@@ -333,7 +399,7 @@ function renderDocs(f, handoffs, workspace) {
   for (const [role, items] of byRole) {
     list.append(el("li", { class: "group" }, ROLE_LABEL[role] || role));
     for (const h of items) {
-      addItem({ id: h.path, title: h.title, sub: `${h.path} · ${h.source === "workers-ai" ? "AI" : "模板"}`, content: h.content });
+      addItem({ id: h.path, title: h.title, sub: `${h.path} · ${sourceLabel(h)}`, content: h.content });
     }
   }
 }

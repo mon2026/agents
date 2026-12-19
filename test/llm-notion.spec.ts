@@ -49,7 +49,7 @@ describe("交接物生成", () => {
       def,
       ctx,
     );
-    expect(r).toEqual({ content: "# 调研\n内容", source: "workers-ai" });
+    expect(r).toEqual({ content: "# 调研\n内容", source: "workers-ai", model: "@cf/meta/llama-3.3-70b-instruct-fp8-fast" });
   });
 
   it("兼容 OpenAI 风格返回并使用配置的模型", async () => {
@@ -81,6 +81,43 @@ describe("交接物生成", () => {
     expect(r.source).toBe("template");
     expect(r.warning).toContain("quota");
     expect(r.content).toContain("Workers AI 调用失败");
+  });
+
+  const failingAi = fakeAi(() => {
+    throw new Error("4006: daily free allocation exhausted");
+  });
+
+  it("Workers AI 额度用完时改用 DeepSeek，并记下实际模型", async () => {
+    const calls: { url: string; init: RequestInit }[] = [];
+    const fetcher = (async (url: string, init: RequestInit) => {
+      calls.push({ url, init });
+      return new Response(JSON.stringify({ choices: [{ message: { content: "```markdown\n# DeepSeek 稿\n```" } }] }));
+    }) as unknown as typeof fetch;
+    const r = await generateHandoff({ LLM_MODE: "workers-ai", AI: failingAi, DEEPSEEK_KEY: "ds-secret" }, def, ctx, fetcher);
+    expect(r).toMatchObject({ content: "# DeepSeek 稿", source: "deepseek", model: "deepseek-chat" });
+    expect(r.warning).toContain("exhausted");
+    expect(calls[0].url).toBe("https://api.deepseek.com/chat/completions");
+    expect((calls[0].init.headers as Record<string, string>).Authorization).toBe("Bearer ds-secret");
+    const body = JSON.parse(calls[0].init.body as string);
+    expect(body.model).toBe("deepseek-chat");
+    expect(body.messages[0].content).toContain("竞品调研");
+  });
+
+  it("Workers AI 正常时不调用 DeepSeek", async () => {
+    let called = false;
+    const fetcher = (async () => ((called = true), new Response("{}"))) as unknown as typeof fetch;
+    const r = await generateHandoff({ LLM_MODE: "workers-ai", AI: fakeAi(() => ({ response: "# 好" })), DEEPSEEK_KEY: "k" }, def, ctx, fetcher);
+    expect(r.source).toBe("workers-ai");
+    expect(called).toBe(false);
+  });
+
+  it("两个模型都失败时回退为模板，并写明两边原因", async () => {
+    const fetcher = (async () => new Response("insufficient balance", { status: 402 })) as unknown as typeof fetch;
+    const r = await generateHandoff({ LLM_MODE: "workers-ai", AI: failingAi, DEEPSEEK_KEY: "ds-secret", DEEPSEEK_MODEL: "deepseek-x" }, def, ctx, fetcher);
+    expect(r).toMatchObject({ source: "template", model: null });
+    expect(r.warning).toContain("Workers AI 调用失败");
+    expect(r.warning).toContain("DeepSeek 调用失败（DeepSeek HTTP 402");
+    expect(r.warning).not.toContain("ds-secret");
   });
 });
 
@@ -132,6 +169,10 @@ describe("Notion 同步（可选）", () => {
     expect(calls[1].method).toBe("POST");
     expect((calls[1].body.children as unknown[]).length).toBe(100);
     expect(calls.slice(2).map((c) => (c.body.children as unknown[]).length)).toEqual([100, 30]);
+  });
+
+  it("默认使用全局 fetch 时不会出现 Illegal invocation", async () => {
+    await expect(new NotionClient("t").createPage("p", "t", "x")).rejects.toThrow("599");
   });
 
   it("Notion 报错时抛出带状态码的错误", async () => {

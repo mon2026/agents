@@ -3,6 +3,7 @@ import { HANDOFF_BY_KEY, ROLES, handoffsForStage, type HandoffDef } from "../dom
 import {
   GateError,
   assertCanGenerate,
+  assertCanStartEngineering,
   checkExternalAction,
   pendingCeoDecisions,
   stageAfterDecision,
@@ -13,22 +14,35 @@ import {
 } from "../domain/gates";
 import { banner, renderDecisions, renderReadme, renderStatus, shanghaiDate } from "../domain/render";
 import {
+  EMPTY_ENGINEERING,
   EXTERNAL_ACTION_TITLES,
   type AuditEntry,
   type Decision,
+  type EngineeringState,
   type ExternalActionKind,
   type Handoff,
   type ProjectState,
   type RoleId,
   type Stage,
 } from "../domain/types";
+import {
+  CURSOR_ACTIVE,
+  CursorClient,
+  GitHubClient,
+  ServiceError,
+  buildEngineeringPrompt,
+  parseProductRepo,
+  validRepoName,
+  type CursorRun,
+  type RepoRef,
+} from "../engineering";
 import { generateHandoff } from "../llm";
 import { NotionClient, notionEnabled } from "../notion";
 
 export type Result<T> = { ok: true; value: T } | { ok: false; status: number; error: string };
 
 function fail(err: unknown): { ok: false; status: number; error: string } {
-  if (err instanceof GateError) return { ok: false, status: err.status, error: err.message };
+  if (err instanceof GateError || err instanceof ServiceError) return { ok: false, status: err.status, error: err.message };
   return { ok: false, status: 500, error: err instanceof Error ? err.message : String(err) };
 }
 
@@ -39,11 +53,16 @@ type HandoffRow = {
   path: string;
   content: string;
   source: string;
+  model: string | null;
   updated_at: string;
   notion_page_id: string | null;
 };
 
 const DECISIONS_NOTION_KEY = "notion:decisions";
+const ENGINEERING_KEY = "engineering";
+const POLL_SECONDS = 120;
+/** 约 6 小时后仍未结束就停止轮询，转为失败，由 CEO 去 Cursor 查看。 */
+const MAX_POLLS = 180;
 
 type GenerationStage = "intake" | "feasibility" | "build";
 
@@ -54,6 +73,7 @@ export interface ProjectSnapshot {
   audit: AuditEntry[];
   pending: string[];
   externalActions: Record<ExternalActionKind, ExternalActionCheck>;
+  engineering: EngineeringState;
   workspace: Record<string, string>;
 }
 
@@ -91,6 +111,8 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
       seq INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, actor TEXT NOT NULL,
       event TEXT NOT NULL, detail TEXT
     )`;
+    const cols = this.sql<{ name: string }>`PRAGMA table_info(handoffs)`.map((c) => c.name);
+    if (!cols.includes("model")) this.sql`ALTER TABLE handoffs ADD COLUMN model TEXT`;
   }
 
   /** 客户端连接不得改状态；所有变化走服务端方法并经过门禁。 */
@@ -108,6 +130,7 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
       path: r.path,
       content: r.content,
       source: r.source as Handoff["source"],
+      model: r.model,
       updatedAt: r.updated_at,
       notionPageId: r.notion_page_id,
     }));
@@ -121,6 +144,11 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
     return this.sql<{ body: string }>`SELECT body FROM decisions ORDER BY seq`.map(
       (r) => JSON.parse(r.body) as Decision,
     );
+  }
+
+  private engineering(): EngineeringState {
+    const row = this.sql<{ value: string | null }>`SELECT value FROM meta WHERE key = ${ENGINEERING_KEY}`;
+    return row[0]?.value ? { ...EMPTY_ENGINEERING, ...(JSON.parse(row[0].value) as Partial<EngineeringState>) } : { ...EMPTY_ENGINEERING };
   }
 
   private auditLog(): AuditEntry[] {
@@ -140,9 +168,10 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
     const present = this.present();
     const handoffs = this.handoffs();
     const kinds: ExternalActionKind[] = ["public_deploy", "ad_spend", "external_quote"];
+    const engineering = this.engineering();
     const workspace: Record<string, string> = {
-      "README.md": renderReadme(project),
-      "STATUS.md": renderStatus(project, present, decisions),
+      "README.md": renderReadme(project, engineering),
+      "STATUS.md": renderStatus(project, present, decisions, engineering),
       "decisions/ceo-decisions.md": renderDecisions(project, decisions),
     };
     for (const h of handoffs) workspace[h.path] = h.content;
@@ -157,6 +186,7 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
         externalActions: Object.fromEntries(
           kinds.map((k) => [k, checkExternalAction(project, decisions, k)]),
         ) as Record<ExternalActionKind, ExternalActionCheck>,
+        engineering,
         workspace,
       },
     };
@@ -226,6 +256,9 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
         }
       }
       this.patch({ job: "idle", jobLabel: null });
+      if (payload.stage === "build" && this.engineering().status === "not-started") {
+        await this.startEngineering({}, true);
+      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       this.patch({ job: "error", jobLabel: null, lastError: msg });
@@ -248,13 +281,14 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
         .filter((h): h is Handoff => Boolean(h))
         .map((h) => ({ title: h.title, content: h.content })),
     });
-    const content = banner(this.state, { role: def.role, source: gen.source }) + gen.content;
+    const content = banner(this.state, { role: def.role, source: gen.source, model: gen.model }) + gen.content;
     const now = new Date().toISOString();
     const old = all.get(def.key);
-    this.sql`INSERT INTO handoffs (key, role, title, path, content, source, updated_at, notion_page_id)
-      VALUES (${def.key}, ${def.role}, ${def.title}, ${def.path}, ${content}, ${gen.source}, ${now}, ${old?.notionPageId ?? null})
-      ON CONFLICT(key) DO UPDATE SET content = excluded.content, source = excluded.source, updated_at = excluded.updated_at`;
-    this.log(def.role, `交出${def.title}`, gen.warning ? `回退为模板：${gen.warning}` : `生成方式：${gen.source}`);
+    this.sql`INSERT INTO handoffs (key, role, title, path, content, source, model, updated_at, notion_page_id)
+      VALUES (${def.key}, ${def.role}, ${def.title}, ${def.path}, ${content}, ${gen.source}, ${gen.model}, ${now}, ${old?.notionPageId ?? null})
+      ON CONFLICT(key) DO UPDATE SET content = excluded.content, source = excluded.source, model = excluded.model, updated_at = excluded.updated_at`;
+    const how = `生成方式：${gen.source}${gen.model ? `（${gen.model}）` : ""}`;
+    this.log(def.role, `交出${def.title}`, gen.warning ? `${how}；${gen.warning}` : how);
     await this.syncToNotion(def.key, def.title, content, old?.notionPageId ?? null);
   }
 
@@ -350,5 +384,170 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
     const message = `已登记「${title}」执行请求。系统不会自动执行，请由 CEO 或获授权的人在真实账号中手动操作，并把结果记回本项目。`;
     this.log("coordinator", `登记对外动作：${title}`, `${check.reason}；${input.note ?? ""}`);
     return { ok: true, value: { check, executed: false, message } };
+  }
+
+  // ---------- 研发流水线 ----------
+
+  private saveEngineering(p: Partial<EngineeringState>): EngineeringState {
+    const next = { ...this.engineering(), ...p, updatedAt: new Date().toISOString() };
+    this.sql`INSERT INTO meta (key, value) VALUES (${ENGINEERING_KEY}, ${JSON.stringify(next)})
+      ON CONFLICT(key) DO UPDATE SET value = excluded.value`;
+    return next;
+  }
+
+  private waitForConfig(reason: string, auto: boolean): Result<EngineeringState> {
+    const eng = this.saveEngineering({ status: "waiting-config", reason });
+    this.log("engineering", "研发等待配置", reason);
+    return auto ? { ok: true, value: eng } : { ok: false, status: 409, error: reason };
+  }
+
+  /**
+   * CEO 批准开发后：建本项目独立仓库（或用 CEO 指定的仓库），让 Cursor Cloud Agent 写代码并开 PR。
+   * build 阶段交接物完成后自动调用一次（auto），之后 CEO 可在控制台手动重试。
+   */
+  async startEngineering(input: { repoUrl?: string; repoName?: string }, auto = false): Promise<Result<EngineeringState>> {
+    try {
+      if (!auto && this.state.job === "running") throw new GateError("岗位还在工作，请等本轮交接物完成", 409);
+      assertCanStartEngineering(this.state, this.decisions(), this.present());
+      const current = this.engineering();
+      if (current.status === "creating-repo" || current.status === "coding") throw new GateError("研发已在进行中", 409);
+      if (current.status === "committed") throw new GateError("研发已提交代码，请在产品仓库的 PR 里继续", 409);
+
+      if (!this.env.CURSOR_API_KEY) return this.waitForConfig("公司 Worker 未配置 CURSOR_API_KEY（Secret）", auto);
+
+      let repo: RepoRef | null = null;
+      let source: EngineeringState["repoSource"] = current.repoSource;
+      if (input.repoUrl?.trim()) {
+        repo = parseProductRepo(input.repoUrl, this.env);
+        source = "ceo-provided";
+      } else if (current.repoUrl) {
+        repo = parseProductRepo(current.repoUrl, this.env);
+      } else if (this.env.GITHUB_TOKEN) {
+        const name = input.repoName?.trim() || this.state.slug;
+        if (!validRepoName(name)) throw new ServiceError("仓库名不合法", 400);
+        source = "github-token";
+        repo = parseProductRepo(`https://github.com/${this.env.GITHUB_OWNER}/${name}`, this.env);
+      } else {
+        return this.waitForConfig(
+          "没有建仓凭据：请给公司 Worker 配置 GITHUB_TOKEN（Secret），或由 CEO 建好本项目仓库后在控制台填入仓库地址",
+          auto,
+        );
+      }
+
+      const hq = await this.hq();
+      if (!(await hq.claimRepo(this.state.slug, repo.url))) {
+        throw new ServiceError(`仓库 ${repo.url} 已属于其他项目，不能混用`, 409);
+      }
+
+      if (source === "github-token" && repo.url !== current.repoUrl) {
+        this.saveEngineering({ status: "creating-repo", reason: null, repoSource: source });
+        try {
+          repo = await new GitHubClient(this.env.GITHUB_TOKEN!).createRepo(repo.owner, repo.name, `${this.state.name}（${this.state.slug}）`);
+        } catch (err) {
+          await hq.releaseRepo(this.state.slug, repo.url);
+          throw err;
+        }
+        this.log("engineering", "已建立本项目独立仓库", repo.url);
+      }
+      this.saveEngineering({ status: "coding", reason: null, repoUrl: repo.url, repoSource: source, polls: 0 });
+
+      const cursor = new CursorClient(this.env.CURSOR_API_KEY);
+      const { agent, run } = await cursor.createAgent({
+        name: `${this.state.slug}：第一期最小可用产品`,
+        prompt: buildEngineeringPrompt(this.state, this.handoffs()),
+        repoUrl: repo.url,
+        model: this.env.CURSOR_MODEL || undefined,
+      });
+      const eng = this.saveEngineering({
+        cursorAgentId: agent.id,
+        cursorAgentUrl: agent.url ?? `https://cursor.com/agents/${agent.id}`,
+        cursorRunId: run.id,
+        runStatus: run.status,
+      });
+      this.log("engineering", "Cursor 研发 agent 已开工", `${repo.url}；${eng.cursorAgentUrl}`);
+      await this.schedule(POLL_SECONDS, "pollEngineering");
+      return { ok: true, value: eng };
+    } catch (err) {
+      if (!(err instanceof GateError)) {
+        const reason = err instanceof Error ? err.message : String(err);
+        this.saveEngineering({ status: "failed", reason });
+        this.log("engineering", "研发启动失败", reason);
+      }
+      return fail(err);
+    }
+  }
+
+  /** 定时轮询 Cursor 运行状态；结束前每次轮询后再排下一次。 */
+  async pollEngineering() {
+    await this.checkEngineering(true);
+  }
+
+  async refreshEngineering(): Promise<Result<EngineeringState>> {
+    const eng = this.engineering();
+    if (eng.status !== "coding") return { ok: true, value: eng };
+    return { ok: true, value: await this.checkEngineering(false) };
+  }
+
+  private async checkEngineering(scheduleNext: boolean): Promise<EngineeringState> {
+    const eng = this.engineering();
+    if (eng.status !== "coding" || !eng.cursorAgentId) return eng;
+    const polls = eng.polls + 1;
+    const again = async (p: Partial<EngineeringState>) => {
+      if (polls >= MAX_POLLS) {
+        const reason = "Cursor 研发长时间未结束，已停止跟踪；请到 Cursor 查看";
+        this.log("engineering", "研发跟踪超时", reason);
+        return this.saveEngineering({ ...p, status: "failed", reason, polls });
+      }
+      if (scheduleNext) await this.schedule(POLL_SECONDS, "pollEngineering");
+      return this.saveEngineering({ ...p, polls });
+    };
+    if (!this.env.CURSOR_API_KEY) {
+      return this.saveEngineering({ status: "failed", reason: "公司 Worker 的 CURSOR_API_KEY 已被移除，无法跟踪研发进度" });
+    }
+    let run: CursorRun;
+    try {
+      const cursor = new CursorClient(this.env.CURSOR_API_KEY);
+      const agent = await cursor.getAgent(eng.cursorAgentId);
+      run = await cursor.getRun(eng.cursorAgentId, agent.latestRunId ?? eng.cursorRunId!);
+    } catch (err) {
+      return again({ reason: `查询 Cursor 进度失败，稍后重试：${err instanceof Error ? err.message : String(err)}` });
+    }
+    const repoPath = eng.repoUrl?.replace(/^https:\/\//, "").toLowerCase();
+    const pushed = run.git?.branches?.find((b) => b.repoUrl.replace(/^https:\/\//, "").toLowerCase() === repoPath);
+    const progress = { cursorRunId: run.id, runStatus: run.status, branch: pushed?.branch ?? eng.branch, prUrl: pushed?.prUrl ?? eng.prUrl, reason: null };
+    if (CURSOR_ACTIVE.has(run.status)) return again(progress);
+
+    const summary = run.result?.slice(0, 2000) ?? null;
+    if (run.status === "FINISHED" && (progress.branch || progress.prUrl)) {
+      this.log("engineering", "Cursor 研发已提交代码", progress.prUrl ?? progress.branch ?? "");
+      return this.saveEngineering({ ...progress, status: "committed", summary, polls });
+    }
+    const reason = run.status === "FINISHED" ? "Cursor 运行结束，但没有向本项目仓库推送代码" : `Cursor 运行结束：${run.status}`;
+    this.log("engineering", "研发未完成", reason);
+    return this.saveEngineering({ ...progress, status: "failed", reason, summary, polls });
+  }
+
+  /**
+   * 运维把代码部署到本项目独立 Worker 的内部预览后，在这里登记地址。
+   * 系统本身不部署；这不是公开上线，公开上线仍须 D2 批准且测试通过。
+   */
+  recordDeployment(input: { url: string; note?: string }): Result<EngineeringState> {
+    const eng = this.engineering();
+    if (this.state.stage === "stopped") return { ok: false, status: 409, error: "项目已停止" };
+    if (eng.status !== "committed") return { ok: false, status: 409, error: "研发还没有提交代码，不能登记部署" };
+    let url: URL;
+    try {
+      url = new URL(input.url);
+    } catch {
+      return { ok: false, status: 400, error: "部署地址不合法" };
+    }
+    if (url.protocol !== "https:") return { ok: false, status: 400, error: "部署地址必须是 https" };
+    const next = this.saveEngineering({
+      deployUrl: url.origin,
+      deployNote: input.note?.trim() || null,
+      deployedAt: new Date().toISOString(),
+    });
+    this.log("ops", "登记内部预览部署（非公开上线）", `${url.origin}${input.note ? `；${input.note}` : ""}`);
+    return { ok: true, value: next };
   }
 }
