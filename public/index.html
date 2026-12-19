@@ -56,6 +56,31 @@
       <p class="muted" data-f="idea"></p>
     </div>
 
+    <div class="card chat-card">
+      <h2>和 Main 对话</h2>
+      <p class="muted">Main 只和你沟通。它会汇报进展、待批准事项和下一步。开发、上线、花钱、报价仍须在下方门禁表单里明确批准。</p>
+      <div class="chat-log" data-f="chat-log"></div>
+      <form data-f="chat-form" class="chat-form">
+        <textarea name="text" rows="3" maxlength="2000" required placeholder="例如：现在进展如何？还要我批什么？"></textarea>
+        <button type="submit">发给 Main</button>
+        <p class="error" data-f="chat-error"></p>
+      </form>
+    </div>
+
+    <div class="card">
+      <h2>Planner 决策过程</h2>
+      <p class="muted">Planner 根据需求、目标和当前进展，决定下一步找哪个 worker，以及为什么。</p>
+      <dl class="reason" data-f="planner-now"></dl>
+      <h3 class="subhead">历史决策（按时间从早到晚）</h3>
+      <ol class="timeline" data-f="planner-history"></ol>
+    </div>
+
+    <div class="card">
+      <h2>Planner 调用 worker</h2>
+      <p class="muted">按时间从早到晚排列。点开一条可看调用了谁、输入、产出，以及成功或失败。</p>
+      <ol class="timeline" data-f="invocations"></ol>
+    </div>
+
     <div class="card">
       <h2>Harness 分工</h2>
       <p class="muted">Main 只和 CEO 沟通；Planner 决定下一步找哪个 worker；每个 worker 是自己领域的专家。</p>

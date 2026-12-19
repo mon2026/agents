@@ -166,6 +166,12 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
     );
   }
 
+  if (action === "messages") {
+    const text = str(body.text);
+    if (text.length > MAX_NOTE) return error(400, `消息最多 ${MAX_NOTE} 字`);
+    return fromResult(await stub.talkToMain(text));
+  }
+
   if (action === "engineering") {
     const op = str(body.op);
     if (op === "refresh") return fromResult(await stub.refreshEngineering());

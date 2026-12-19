@@ -224,3 +224,122 @@ export function describeHarness(
 export function knownHandoff(key: string): HandoffDef | undefined {
   return HANDOFF_BY_KEY.get(key);
 }
+
+const STAGE_GOAL: Record<Stage, string> = {
+  intake: "把 CEO 想法收成想法卡，明确给谁用、解决什么、怎样才算值得继续。",
+  feasibility: "用调研、监控和可行性备忘录判断值不值得开发；材料齐后停下来等 CEO 作 D1。",
+  build: "在 CEO 批准开发后，准备需求、研发、测试、运维、投放、销售和市场草稿，再进入研发流水线。",
+  "ceo-external": "开发准备已齐，等待 CEO 分别决定是否公开上线、花钱投放、对外报价收款。",
+  operate: "已有对外批准。对应 worker 在批准范围内执行，未批准的动作仍然拦住。",
+  stopped: "项目已停止，不再派工。",
+};
+
+export interface PlannerReasoning {
+  requirements: string;
+  goals: string;
+  progress: string;
+  nextWorkerId: string | null;
+  nextWorkerTitle: string | null;
+  nextAction: string;
+  why: string;
+  planKind: Plan["kind"];
+}
+
+export interface PlannerDecisionRecord extends PlannerReasoning {
+  seq: number;
+  at: string;
+}
+
+function titlesOf(keys: Iterable<string>): string[] {
+  const set = keys instanceof Set ? keys : new Set(keys);
+  const ordered = HANDOFFS.filter((h) => set.has(h.key)).map((h) => h.title);
+  for (const k of set) {
+    if (!HANDOFF_BY_KEY.has(k)) ordered.push(k);
+  }
+  return ordered;
+}
+
+function stageHandoffs(input: PlannerInput): HandoffDef[] {
+  const stages = new Set(workStages(input.stage, input.decisions));
+  if (input.stage === "feasibility") {
+    return HANDOFFS.filter((h) => h.stage === "intake" || h.stage === "feasibility");
+  }
+  if (stages.has("build")) return HANDOFFS.filter((h) => h.stage === "build" || stages.has(h.stage));
+  return HANDOFFS.filter((h) => stages.has(h.stage));
+}
+
+function nextActionOf(plan: Plan): { workerId: string | null; action: string } {
+  if (plan.kind === "handoff") {
+    return { workerId: plan.workerId, action: `派${workerById(plan.workerId)?.title ?? plan.workerId}写「${plan.title}」` };
+  }
+  if (plan.kind === "engineering-start") return { workerId: "engineering", action: plan.report };
+  if (plan.kind === "track" || plan.kind === "wait-worker") {
+    return { workerId: plan.workerId, action: plan.activity };
+  }
+  if (plan.kind === "wait-ceo") return { workerId: null, action: plan.report };
+  return { workerId: null, action: plan.report };
+}
+
+function whyOf(plan: Plan, input: PlannerInput): string {
+  if (plan.kind === "stopped") return "项目已停止，Planner 不再选 worker。";
+  if (plan.kind === "handoff") {
+    const def = HANDOFF_BY_KEY.get(plan.key);
+    const deps = def?.dependsOn.length ? titlesOf(def.dependsOn).join("、") : "无前置依赖";
+    const title = workerById(plan.workerId)?.title ?? plan.workerId;
+    return `按交接物目录顺序，下一份该做的是「${plan.title}」。前置（${deps}）已齐，所以派 ${title}。角色来自注册表，不写死名单。`;
+  }
+  if (plan.kind === "engineering-start") {
+    return "CEO 已批准开发（D1=做），「第一期需求与验收」和「研发计划与交付说明」已齐，研发流水线尚未开始，所以派研发建仓写代码。";
+  }
+  if (plan.kind === "wait-ceo") {
+    return `本阶段该做的交接物已齐。门禁要求 CEO 决定 ${plan.pending.join("、")}，Main 必须停下，Planner 不能自行开工。`;
+  }
+  if (plan.kind === "track") {
+    return `当前没有新的交接物可派。${workerById(plan.workerId)?.title ?? plan.workerId} 的工作还在进行或等待同步：${plan.activity}。`;
+  }
+  if (plan.kind === "wait-worker") {
+    return `上一环节已完成，下一步必须由 ${workerById(plan.workerId)?.title ?? plan.workerId} 接手：${plan.activity}。`;
+  }
+  if (input.engineering.status === "waiting-config" || input.engineering.status === "failed") {
+    return `研发停住：${input.engineering.reason || "等待配置或人工处理"}。补齐后再由 Planner 继续。`;
+  }
+  if (!isApproved(input.decisions, "D1") && (input.stage === "feasibility" || input.stage === "intake")) {
+    return "没有 CEO 的 D1「做」，build 阶段 worker 不得开工。";
+  }
+  return plan.report;
+}
+
+/** 把 Planner 此刻的判断写成 CEO 能看懂的需求、目标、进展、下一步和原因。 */
+export function explainPlan(
+  input: PlannerInput,
+  ctx: { name: string; idea: string; job?: string; jobLabel?: string | null },
+): PlannerReasoning {
+  const plan = planNext(input);
+  const present = titlesOf(input.present);
+  const expected = stageHandoffs(input);
+  const missing = expected.filter((h) => !input.present.has(h.key)).map((h) => h.title);
+  const latest = input.decisions.length
+    ? input.decisions.map((d) => `${d.id} ${d.outcome}`).join("；")
+    : "尚无 CEO 决定";
+  const { workerId, action } = nextActionOf(plan);
+  const progressParts = [
+    `阶段 ${input.stage}`,
+    present.length ? `已完成：${present.join("、")}` : "还没有交接物",
+    missing.length ? `未完成：${missing.join("、")}` : "本阶段交接物已齐",
+    `研发：${input.engineering.status}`,
+    `测试结论：${input.testVerdict}`,
+    `CEO 决定：${latest}`,
+  ];
+  if (ctx.job === "running") progressParts.push(`正在执行：${ctx.jobLabel || "岗位工作中"}`);
+
+  return {
+    requirements: `项目「${ctx.name}」。CEO 想法原文：${ctx.idea}`,
+    goals: STAGE_GOAL[input.stage],
+    progress: progressParts.join("。") + "。",
+    nextWorkerId: workerId,
+    nextWorkerTitle: workerId ? (workerById(workerId)?.title ?? workerId) : null,
+    nextAction: action,
+    why: whyOf(plan, input),
+    planKind: plan.kind,
+  };
+}

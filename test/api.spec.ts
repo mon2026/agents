@@ -119,6 +119,37 @@ describe("从想法到 CEO 门禁的完整链路", () => {
     expect(s.harness.workers.map((w) => w.id)).toEqual(expect.arrayContaining(["product", "engineering", "qa", "ops", "growth", "sales", "marketing"]));
     expect(s.audit.some((a) => a.actor === "main")).toBe(true);
     expect(s.audit.some((a) => a.actor === "planner")).toBe(true);
+    expect(s.messages.length).toBeGreaterThanOrEqual(2);
+    expect(s.messages[0]).toMatchObject({ from: "ceo" });
+    expect(s.messages.some((m) => m.from === "main" && m.text.includes("待你批准") && m.text.includes("D1"))).toBe(true);
+    expect(s.plannerReasoning.planKind).toBe("wait-ceo");
+    expect(s.plannerReasoning.why).toContain("D1");
+    expect(s.plannerHistory.length).toBeGreaterThan(0);
+    expect(s.invocations.map((i) => i.workerId)).toEqual(expect.arrayContaining(["product", "research", "monitor"]));
+    expect(s.invocations.every((i) => i.status === "succeeded" && i.input && i.output)).toBe(true);
+    expect(s.invocations[0].startedAt <= s.invocations.at(-1)!.startedAt).toBe(true);
+  });
+
+  it("CEO 可以和 Main 对话，记录按项目保存，且对话不能代替门禁", async () => {
+    const empty = await call(`/projects/${slug}/messages`, { body: { text: "  " } });
+    expect(empty.status).toBe(400);
+    const chat = await call(`/projects/${slug}/messages`, { body: { text: "现在进展如何？还要我批什么？" } });
+    expect(chat.status).toBe(200);
+    expect(chat.body.reply).toContain("现在进展如何");
+    expect(chat.body.reply).toContain("待你批准");
+    expect(chat.body.reply).toContain("下一步");
+    const s = await snapshot(slug);
+    expect(s.messages.some((m) => m.from === "ceo" && m.text.includes("现在进展如何"))).toBe(true);
+    expect(s.messages.at(-1)).toMatchObject({ from: "main" });
+    expect(s.pending).toEqual(["D1"]);
+    expect(s.project.stage).toBe("feasibility");
+    expect((await call(`/projects/${slug}/regenerate`, { body: { stage: "build" } })).status).toBe(403);
+
+    await submit("chat-other", "另一个想法");
+    await waitFor("chat-other", "feasibility");
+    const other = await snapshot("chat-other");
+    expect(other.messages.some((m) => m.text.includes("现在进展如何"))).toBe(false);
+    expect((await call(`/projects/${slug}/messages`, { token: null, body: { text: "hi" } })).status).toBe(401);
   });
 
   it("未经 CEO 批准，build 岗位不能开工，对外动作全部拒绝", async () => {

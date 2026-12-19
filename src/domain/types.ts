@@ -80,6 +80,22 @@ export interface AuditEntry {
   detail?: string;
 }
 
+export type InvocationStatus = "running" | "succeeded" | "failed";
+
+/** Planner 调用某个 worker 的一次记录：谁、输入、产出、成败。 */
+export interface WorkerInvocation {
+  seq: number;
+  startedAt: string;
+  finishedAt: string | null;
+  workerId: string;
+  workerTitle: string;
+  task: string;
+  input: string;
+  output: string | null;
+  status: InvocationStatus;
+  error: string | null;
+}
+
 export interface ProjectState {
   slug: string;
   name: string;

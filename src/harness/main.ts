@@ -1,6 +1,6 @@
 import { pendingCeoDecisions } from "../domain/gates";
-import type { Decision, ProjectState } from "../domain/types";
-import { planNext, type PlannerInput } from "./planner";
+import { DECISION_TITLES, type Decision, type DecisionId, type ProjectState } from "../domain/types";
+import { explainPlan, planNext, type PlannerInput, type PlannerReasoning } from "./planner";
 
 export interface CeoReport {
   waitingForCeo: boolean;
@@ -41,4 +41,48 @@ export function reportToCeo(project: ProjectState, input: PlannerInput): CeoRepo
 
 export function ceoNotes(decisions: Decision[]): string[] {
   return decisions.map((d) => `${d.id} ${d.outcome}：${d.note}`);
+}
+
+export interface ChatMessage {
+  seq: number;
+  at: string;
+  from: "ceo" | "main";
+  text: string;
+}
+
+function pendingLine(pending: string[]): string {
+  if (!pending.length) return "当前没有待你批准的事项。";
+  const titles = pending.map((id) => `${id} ${DECISION_TITLES[id as DecisionId] ?? ""}`.trim());
+  return `待你批准：${titles.join("、")}。请在下方「等待 CEO 拍板」作决定，对话不能代替门禁，也不能跳过 slug 确认。`;
+}
+
+function nextLine(reasoning: PlannerReasoning): string {
+  const action = reasoning.nextAction.replace(/[。．.]+$/, "");
+  return `下一步：${action}。原因：${reasoning.why}`;
+}
+
+/** Main 根据项目状态回复 CEO：进展、待批准事项、下一步。不派工，不代替门禁。 */
+export function replyToCeo(
+  project: ProjectState,
+  input: PlannerInput,
+  ceoText?: string,
+): string {
+  const report = reportToCeo(project, input);
+  const reasoning = explainPlan(input, {
+    name: project.name,
+    idea: project.idea,
+    job: project.job,
+    jobLabel: project.jobLabel,
+  });
+  const lines = [
+    ceoText?.trim() ? `收到：「${ceoText.trim()}」。` : `我是 Main，只和你沟通项目「${project.name}」。`,
+    `进展：${report.summary}`,
+    pendingLine(report.pending),
+    nextLine(reasoning),
+  ];
+  if (project.job === "error" && project.lastError) {
+    lines.push(`上次派工失败：${project.lastError}`);
+  }
+  lines.push("开发、上线、花钱、报价仍须你在门禁表单里明确批准；批准后才会真正执行。");
+  return lines.join("\n");
 }
