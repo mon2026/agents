@@ -182,6 +182,14 @@ export function stageAfterHandoffs(stage: Stage, present: ReadonlySet<string>): 
 }
 
 export const MAX_ENGINEERING_RETRIES = 3;
+/** D2/D3/D4 执行失败后自动修正并重试的上限。 */
+export const MAX_EXTERNAL_RETRIES = 3;
+
+/** 仓库名、文件路径、工作流写入被拒这类问题可以自动修正后重试。 */
+export function canAutoFixExternal(reason: string): boolean {
+  if (/测试未通过|测试尚未完成|尚未批准|不能公开部署|超过.*预算|超过.*价格/.test(reason)) return false;
+  return true;
+}
 
 export interface PendingContext {
   engineeringStatus?: string;

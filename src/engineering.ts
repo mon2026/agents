@@ -143,8 +143,14 @@ export class GitHubClient {
 
   async getRepo(owner: string, name: string): Promise<{ defaultBranch: string }> {
     const res = await this.call("GET", `/repos/${owner}/${name}`);
-    if (!res.ok) throw new ServiceError(`GitHub 查询仓库失败（${res.status}）：${await errorDetail(res)}`, 502);
-    const repo = (await res.json()) as { default_branch?: string };
+    if (res.status === 404) {
+      throw new ServiceError(`GitHub 找不到仓库 ${owner}/${name}（404）。请使用项目记录的仓库地址，不要用 slug 拼仓库名`, 502);
+    }
+    if (!res.ok) throw new ServiceError(`GitHub 查询仓库 ${owner}/${name} 失败（${res.status}）：${await errorDetail(res)}`, 502);
+    const repo = (await res.json()) as { default_branch?: string; permissions?: { push?: boolean } };
+    if (repo.permissions && repo.permissions.push === false) {
+      throw new ServiceError(`GITHUB_TOKEN 对 ${owner}/${name} 没有写权限`, 502);
+    }
     return { defaultBranch: repo.default_branch || "main" };
   }
 
@@ -156,13 +162,31 @@ export class GitHubClient {
   }
 
   async getFile(owner: string, name: string, path: string): Promise<{ sha: string; content: string } | null> {
-    const res = await this.call("GET", `/repos/${owner}/${name}/contents/${path}`);
+    const res = await this.call("GET", `/repos/${owner}/${name}/contents/${encodeURI(path)}`);
     if (res.status === 404) return null;
-    if (!res.ok) throw new ServiceError(`GitHub 读取 ${path} 失败（${res.status}）：${await errorDetail(res)}`, 502);
+    if (!res.ok) throw new ServiceError(`GitHub 读取 ${owner}/${name}/${path} 失败（${res.status}）：${await errorDetail(res)}`, 502);
     const file = (await res.json()) as { sha: string; content?: string; encoding?: string };
     const raw = (file.content ?? "").replace(/\n/g, "");
-    const content = file.encoding === "base64" ? atob(raw) : raw;
+    const content = file.encoding === "base64" ? new TextDecoder().decode(base64ToBytes(raw)) : raw;
     return { sha: file.sha, content };
+  }
+
+  async getFileBytes(owner: string, name: string, path: string): Promise<{ sha: string; bytes: Uint8Array } | null> {
+    const res = await this.call("GET", `/repos/${owner}/${name}/contents/${encodeURI(path)}`);
+    if (res.status === 404) return null;
+    if (!res.ok) throw new ServiceError(`GitHub 读取 ${owner}/${name}/${path} 失败（${res.status}）：${await errorDetail(res)}`, 502);
+    const file = (await res.json()) as { sha: string; content?: string; encoding?: string };
+    const raw = (file.content ?? "").replace(/\n/g, "");
+    const bytes = file.encoding === "base64" ? base64ToBytes(raw) : utf8Bytes(raw);
+    return { sha: file.sha, bytes };
+  }
+
+  async listTree(owner: string, name: string, ref: string): Promise<{ path: string; type: string }[]> {
+    const res = await this.call("GET", `/repos/${owner}/${name}/git/trees/${encodeURIComponent(ref)}?recursive=1`);
+    if (!res.ok) throw new ServiceError(`GitHub 列出 ${owner}/${name} 文件失败（${res.status}）：${await errorDetail(res)}`, 502);
+    const body = (await res.json()) as { tree?: { path?: string; type?: string }[]; truncated?: boolean };
+    if (body.truncated) throw new ServiceError(`GitHub 仓库 ${owner}/${name} 文件过多，无法一次列出`, 502);
+    return (body.tree ?? []).filter((item) => item.path && item.type).map((item) => ({ path: item.path!, type: item.type! }));
   }
 
   async putFile(owner: string, name: string, path: string, content: string, message: string, sha?: string): Promise<void> {
@@ -172,7 +196,9 @@ export class GitHubClient {
     };
     if (sha) body.sha = sha;
     const res = await this.call("PUT", `/repos/${owner}/${name}/contents/${path}`, body);
-    if (!res.ok) throw new ServiceError(`GitHub 写入 ${path} 失败（${res.status}）：${await errorDetail(res)}`, 502);
+    if (!res.ok) {
+      throw new ServiceError(`GitHub 写入 ${owner}/${name}/${path} 失败（${res.status}）：${await errorDetail(res)}`, 502);
+    }
   }
 
   async putSecret(owner: string, name: string, secretName: string, secretValue: string): Promise<void> {

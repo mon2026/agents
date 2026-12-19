@@ -2,6 +2,7 @@ export { channelStatus, deployMissing, adsMissing, quoteMissing, COMPANY_WORKER_
 export type { ExternalEnv } from "./config";
 export { parseMoney } from "./limits";
 export { startPublicDeploy, pollPublicDeploy } from "./deploy";
+export { isWorkflowWriteDenied } from "./direct-deploy";
 export { executeAdSpend } from "./ads";
 export { executeExternalQuote } from "./quote";
 export { PUBLIC_DEPLOY_WORKFLOW } from "./workflow";
@@ -15,6 +16,12 @@ export interface ExternalExecution {
   message: string;
   url: string | null;
   at: string | null;
+  /** 失败后已自动重试的次数。 */
+  retries?: number;
+  /** 最近一次失败原因，含动作名。成功后清空。 */
+  lastError?: string | null;
+  /** 失败动作的中文名，给 Planner 和 Main 看。 */
+  action?: string | null;
 }
 
 export const EMPTY_EXECUTION = (kind: ExternalExecution["kind"]): ExternalExecution => ({
@@ -24,4 +31,7 @@ export const EMPTY_EXECUTION = (kind: ExternalExecution["kind"]): ExternalExecut
   message: "尚未执行",
   url: null,
   at: null,
+  retries: 0,
+  lastError: null,
+  action: null,
 });

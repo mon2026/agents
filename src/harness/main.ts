@@ -1,4 +1,4 @@
-import { MAX_ENGINEERING_RETRIES, pendingCeoDecisions, pendingContext } from "../domain/gates";
+import { MAX_ENGINEERING_RETRIES, MAX_EXTERNAL_RETRIES, pendingCeoDecisions, pendingContext } from "../domain/gates";
 import { DECISION_TITLES, type Decision, type DecisionId, type ProjectState } from "../domain/types";
 import { explainPlan, planNext, type PlannerInput, type PlannerReasoning } from "./planner";
 
@@ -27,6 +27,21 @@ export function reportToCeo(project: ProjectState, input: PlannerInput): CeoRepo
       waitingForCeo: true,
       pending,
       summary: `项目「${project.name}」停在门禁，需要 CEO 决定 ${pending.join("、")}。`,
+    };
+  }
+  const failedExternal = Object.values(input.executions ?? {}).find((item) => item?.status === "failed");
+  if (failedExternal && plan.kind === "wait-ceo") {
+    return {
+      waitingForCeo: true,
+      pending: plan.pending,
+      summary: `项目「${project.name}」${failedExternal.action || failedExternal.kind}失败：${failedExternal.lastError || failedExternal.message}。${plan.report}`,
+    };
+  }
+  if (failedExternal) {
+    return {
+      waitingForCeo: false,
+      pending: [],
+      summary: `项目「${project.name}」${failedExternal.action || failedExternal.kind}失败：${failedExternal.lastError || failedExternal.message}。将自动修正后重试（已重试 ${failedExternal.retries ?? 0}/${MAX_EXTERNAL_RETRIES}）。`,
     };
   }
   if (input.engineering.status === "failed") {
@@ -98,6 +113,17 @@ export function replyToCeo(
   lines.push(
     `研发：${eng.status}${eng.runStatus ? `，Cursor ${eng.runStatus}` : ""}${eng.reason ? `，${eng.reason}` : ""}。重试 ${eng.retries ?? 0} 次。${eng.prUrl ? `PR：${eng.prUrl}` : "尚无 PR。"}`,
   );
+  const executions = Object.values(input.executions ?? {}).filter(Boolean);
+  if (executions.length) {
+    lines.push(
+      `对外动作：${executions
+        .map((item) => {
+          const fail = item!.status === "failed" ? `，原因：${item!.lastError || item!.message}，已重试 ${item!.retries ?? 0} 次` : "";
+          return `${item!.action || item!.kind} ${item!.status}${fail}`;
+        })
+        .join("；")}`,
+    );
+  }
   if (project.lastError) {
     lines.push(`上次失败：${project.lastError}`);
   }

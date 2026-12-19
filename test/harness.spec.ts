@@ -256,3 +256,72 @@ describe("Main 对话回复", () => {
     expect(text).not.toContain("需要 CEO 决定 D2");
   });
 });
+
+describe("对外动作失败后 Planner 回炉", () => {
+  const present = new Set(HANDOFFS.map((h) => h.key));
+  const approved = {
+    stage: "operate" as const,
+    present,
+    decisions: [d1("做"), { id: "D2" as const, outcome: "批准", note: "上线", decidedAt: "", recordedBy: "ceo-console" as const }],
+    engineering: {
+      ...EMPTY_ENGINEERING,
+      status: "test-passed" as const,
+      repoUrl: "https://github.com/mon2026/alert-test",
+      deployUrl: "https://alert.moncici.workers.dev",
+    },
+    testVerdict: "通过" as const,
+  };
+  const failedDeploy = {
+    kind: "public_deploy" as const,
+    status: "failed" as const,
+    executed: false,
+    message: "GitHub 写入 mon2026/alert-test/.github/workflows/public-deploy.yml 失败（404）：Not Found",
+    url: null,
+    at: "",
+    retries: 1,
+    lastError: "公开部署失败：GitHub 写入 mon2026/alert-test/.github/workflows/public-deploy.yml 失败（404）：Not Found",
+    action: "公开部署",
+  };
+
+  it("D2 失败且未到上限时规划自动修正重试", () => {
+    const plan = planNext(input({ ...approved, executions: { public_deploy: failedDeploy } }));
+    expect(plan).toMatchObject({ kind: "track", workerId: "ops" });
+    if (plan.kind === "track") {
+      expect(plan.activity).toContain("自动修正后重试");
+      expect(plan.activity).toContain("404");
+      expect(plan.activity).toContain("1/3");
+    }
+  });
+
+  it("重试到上限后升级给 CEO，并说明失败原因", () => {
+    const plan = planNext(input({ ...approved, executions: { public_deploy: { ...failedDeploy, retries: 3 } } }));
+    expect(plan.kind).toBe("wait-ceo");
+    if (plan.kind === "wait-ceo") {
+      expect(plan.report).toContain("公开部署失败");
+      expect(plan.report).toContain("404");
+      expect(plan.report).toContain("需要 CEO");
+    }
+  });
+
+  it("Main 回复包含对外动作失败原因和重试次数", () => {
+    const project = {
+      slug: "alert",
+      name: "加密货币插针监控",
+      idea: "做一个加密货币插针监控",
+      stage: "operate" as const,
+      createdAt: "",
+      updatedAt: "",
+      job: "idle" as const,
+      jobLabel: null,
+      lastError: failedDeploy.lastError,
+      currentWorker: null,
+      testVerdict: "通过" as const,
+      notionPageId: null,
+    };
+    const text = replyToCeo(project, input({ ...approved, executions: { public_deploy: failedDeploy } }), "上线了吗");
+    expect(text).toContain("公开部署");
+    expect(text).toContain("404");
+    expect(text).toContain("已重试 1 次");
+    expect(text).toContain("上次失败");
+  });
+});
