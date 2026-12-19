@@ -506,3 +506,85 @@ describe("研发流水线：建仓 → Cursor 写代码 → 内部预览", () =>
     expect((await engineering("invoice-reminder", { op: "start" })).status).toBe(409);
   });
 });
+
+async function readyForPublicDeploy(slug: string) {
+  await approvedProject(slug);
+  await waitForEngineering(slug, ["coding"]);
+  const refresh = async () => (await call(`/projects/${slug}/engineering`, { body: { op: "refresh" } })).body;
+  expect(await refresh()).toMatchObject({ status: "committed" });
+  expect(await refresh()).toMatchObject({ status: "testing" });
+  expect((await engineering(slug, { op: "record-test", verdict: "通过", note: "实测通过" })).status).toBe(200);
+  expect((await engineering(slug, { op: "record-deploy", url: `https://${slug}.moncici.workers.dev/` })).status).toBe(200);
+}
+
+async function waitForDeploy(slug: string, statuses: string[]): Promise<ProjectSnapshot> {
+  for (let i = 0; i < 80; i++) {
+    const s = await snapshot(slug);
+    if (s.project.job !== "running" && statuses.includes(s.executions.public_deploy.status)) return s;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  throw new Error(`等待 ${slug} 公开部署 ${statuses.join("/")} 超时`);
+}
+
+describe("D2 公开部署失败回流", () => {
+  it("部署使用项目记录的仓库名，而不是 slug 拼出来的旧仓库", async () => {
+    const slug = "legacy-alert";
+    await readyForPublicDeploy(slug);
+    expect((await snapshot(slug)).engineering.repoUrl).toBe("https://github.com/mon2026/legacy-alert-app");
+    expect((await decide(slug, { id: "D2", outcome: "批准", note: "公开上线" })).status).toBe(200);
+    const deployed = await waitForDeploy(slug, ["succeeded", "failed"]);
+    expect(deployed.executions.public_deploy.status).toBe("succeeded");
+    const calls = await outboundCalls();
+    expect(calls.some((c) => c.url.includes("/repos/mon2026/legacy-alert-app/"))).toBe(true);
+    expect(calls.some((c) => c.method === "POST" && c.url.includes("/repos/mon2026/legacy-alert/actions/workflows/public-deploy.yml/dispatches"))).toBe(false);
+    expect(calls.some((c) => c.url.includes("/repos/mon2026/legacy-alert/contents/.github/workflows/public-deploy.yml"))).toBe(false);
+  });
+
+  it("GitHub 拒绝写 workflow 时改从记录仓库直接部署", async () => {
+    const slug = "workflow-denied";
+    await readyForPublicDeploy(slug);
+    expect((await decide(slug, { id: "D2", outcome: "批准", note: "公开上线" })).status).toBe(200);
+    const deployed = await waitForDeploy(slug, ["succeeded", "failed"]);
+    expect(deployed.executions.public_deploy.status).toBe("succeeded");
+    expect(deployed.engineering.publicUrl).toBe(`https://${slug}.moncici.workers.dev`);
+    expect(deployed.executions.public_deploy.message).toContain("直接部署");
+    const calls = await outboundCalls();
+    expect(calls.some((c) => c.method === "PUT" && c.url.includes(`/repos/mon2026/${slug}/contents/.github/workflows/public-deploy.yml`))).toBe(true);
+    expect(calls.some((c) => c.method === "PUT" && c.url.includes(`/workers/scripts/${slug}`))).toBe(true);
+  });
+
+  it("D2 失败后 Planner 收到原因并自动重试，成功后不再升级", async () => {
+    const slug = "deploy-retry";
+    await readyForPublicDeploy(slug);
+    expect((await decide(slug, { id: "D2", outcome: "批准", note: "公开上线" })).status).toBe(200);
+    const deployed = await waitForDeploy(slug, ["succeeded"]);
+    expect(deployed.executions.public_deploy.status).toBe("succeeded");
+    expect(deployed.executions.public_deploy.retries ?? 0).toBeGreaterThanOrEqual(1);
+    expect(deployed.plannerHistory.some((h) => (h.why + h.nextAction + h.progress).includes("失败"))).toBe(true);
+    expect(deployed.audit.some((a) => a.event === "按失败原因重试对外动作")).toBe(true);
+  });
+
+  it("重试到上限后升级 CEO，Main 回复写出失败原因和需要 CEO 做的事", async () => {
+    const slug = "deploy-fail";
+    await readyForPublicDeploy(slug);
+    expect((await decide(slug, { id: "D2", outcome: "批准", note: "公开上线" })).status).toBe(200);
+    let s = await snapshot(slug);
+    for (let i = 0; i < 80; i++) {
+      s = await snapshot(slug);
+      if (s.project.job !== "running" && (s.executions.public_deploy.retries ?? 0) >= 3 && s.harness.plan.kind === "wait-ceo") break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    expect(s.executions.public_deploy.status).toBe("failed");
+    expect(s.executions.public_deploy.retries).toBe(3);
+    expect(s.project.lastError).toContain("公开部署失败");
+    expect(s.harness.plan.kind).toBe("wait-ceo");
+    const talk = await call(`/projects/${slug}/messages`, { body: { text: "上线失败了吗" } });
+    expect(talk.status).toBe(200);
+    const reply = String(talk.body.reply ?? "");
+    expect(reply).toContain("公开部署");
+    expect(reply).toMatch(/失败/);
+    expect(reply).toMatch(/CEO|重试|权限/);
+    expect((await call(`/projects/${slug}/actions`, { body: { kind: "ad_spend" } })).status).toBe(403);
+    expect((await call(`/projects/${slug}/actions`, { body: { kind: "external_quote" } })).status).toBe(403);
+  });
+});

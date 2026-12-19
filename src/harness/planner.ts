@@ -1,6 +1,7 @@
 import { HANDOFFS, HANDOFF_BY_KEY, type HandoffDef } from "../domain/catalog";
-import { MAX_ENGINEERING_RETRIES, isApproved, pendingCeoDecisions, pendingContext } from "../domain/gates";
-import type { Decision, EngineeringState, ProjectState, Stage } from "../domain/types";
+import { MAX_ENGINEERING_RETRIES, MAX_EXTERNAL_RETRIES, canAutoFixExternal, isApproved, pendingCeoDecisions, pendingContext } from "../domain/gates";
+import type { Decision, EngineeringState, ExternalActionKind, ProjectState, Stage } from "../domain/types";
+import type { ExternalExecution } from "../external";
 import { WORKERS, workerById } from "./registry";
 
 export type GenerationStage = "intake" | "feasibility" | "build";
@@ -13,6 +14,8 @@ export interface PlannerInput {
   testVerdict: ProjectState["testVerdict"];
   /** 重做指定交接物时传入；这些 key 即使已存在也要再做。 */
   forceKeys?: string[] | null;
+  /** D2/D3/D4 执行记录。失败时 Planner 必须看到原因和重试次数。 */
+  executions?: Partial<Record<ExternalActionKind, ExternalExecution>> | null;
 }
 
 export type Plan =
@@ -23,6 +26,38 @@ export type Plan =
   | { kind: "wait-ceo"; pending: string[]; report: string }
   | { kind: "wait-worker"; workerId: string; activity: string }
   | { kind: "idle"; report: string };
+
+function workerForExternal(kind: ExternalActionKind): string {
+  if (kind === "ad_spend") return "growth";
+  if (kind === "external_quote") return "sales";
+  return "ops";
+}
+
+function failedApprovedExternal(input: PlannerInput): ExternalExecution | null {
+  const executions = input.executions;
+  if (!executions) return null;
+  const approved: { kind: ExternalActionKind; decision: "D2" | "D3" | "D4" }[] = [
+    { kind: "public_deploy", decision: "D2" },
+    { kind: "ad_spend", decision: "D3" },
+    { kind: "external_quote", decision: "D4" },
+  ];
+  for (const item of approved) {
+    if (!isApproved(input.decisions, item.decision)) continue;
+    const execution = executions[item.kind];
+    if (execution?.status === "failed") return execution;
+  }
+  return null;
+}
+
+function ceoHelpForExternal(reason: string): string {
+  if (/404|工作流|workflow|写权限|没有写权限/.test(reason)) {
+    return "请确认 GITHUB_TOKEN 能写项目记录的仓库，并检查 Cloudflare 部署权限。修好后在门禁里让系统重试，或说明下一步。";
+  }
+  if (/CLOUDFLARE|Cloudflare|Worker/.test(reason)) {
+    return "请检查 Cloudflare 账号、Worker 名称和部署权限，然后告诉 Main 是否重试。";
+  }
+  return "请根据失败原因补齐权限或配置，然后告诉 Main 是否重试。";
+}
 
 function workStages(stage: Stage, decisions: Decision[]): GenerationStage[] {
   if (stage === "stopped") return [];
@@ -140,6 +175,25 @@ export function planNext(input: PlannerInput): Plan {
       kind: "wait-ceo",
       pending,
       report: `需要 CEO 决定：${pending.join("、")}。Main 已停下，等批准后再继续。`,
+    };
+  }
+
+  const failedExternal = failedApprovedExternal(input);
+  if (failedExternal) {
+    const retries = failedExternal.retries ?? 0;
+    const reason = failedExternal.lastError || failedExternal.message;
+    const action = failedExternal.action || failedExternal.kind;
+    if (retries < MAX_EXTERNAL_RETRIES && canAutoFixExternal(reason)) {
+      return {
+        kind: "track",
+        workerId: workerForExternal(failedExternal.kind),
+        activity: `${action}失败，准备自动修正后重试（已重试 ${retries}/${MAX_EXTERNAL_RETRIES}）。原因：${reason}`,
+      };
+    }
+    return {
+      kind: "wait-ceo",
+      pending: pending.length ? pending : ["D5"],
+      report: `${action}失败，需要 CEO 处理。原因：${reason}。已重试 ${retries}/${MAX_EXTERNAL_RETRIES}。${ceoHelpForExternal(reason)}`,
     };
   }
 
@@ -299,6 +353,17 @@ export interface PlannerDecisionRecord extends PlannerReasoning {
   at: string;
 }
 
+function executionProgress(input: PlannerInput): string {
+  const executions = input.executions ? Object.values(input.executions).filter(Boolean) : [];
+  if (!executions.length) return "对外动作：尚无执行记录";
+  return `对外动作：${executions
+    .map((item) => {
+      const fail = item!.status === "failed" ? `，失败原因 ${item!.lastError || item!.message}，已重试 ${item!.retries ?? 0} 次` : "";
+      return `${item!.action || item!.kind} ${item!.status}${fail}`;
+    })
+    .join("；")}`;
+}
+
 function titlesOf(keys: Iterable<string>): string[] {
   const set = keys instanceof Set ? keys : new Set(keys);
   const ordered = HANDOFFS.filter((h) => set.has(h.key)).map((h) => h.title);
@@ -347,9 +412,17 @@ function whyOf(plan: Plan, input: PlannerInput): string {
     if (input.engineering.status === "failed" && (input.engineering.retries ?? 0) >= MAX_ENGINEERING_RETRIES) {
       return `研发多次失败，需要 CEO 决定是否继续。原因：${input.engineering.reason || "研发失败"}。`;
     }
+    const failed = failedApprovedExternal(input);
+    if (failed) {
+      return `${failed.action || failed.kind}失败：${failed.lastError || failed.message}。已重试 ${failed.retries ?? 0}/${MAX_EXTERNAL_RETRIES} 次，无法自动解决，所以停下来等 CEO。`;
+    }
     return `本阶段该做的交接物已齐。门禁要求 CEO 决定 ${plan.pending.join("、")}，Main 必须停下，Planner 不能自行开工。`;
   }
   if (plan.kind === "track") {
+    const failed = failedApprovedExternal(input);
+    if (failed && (failed.retries ?? 0) < MAX_EXTERNAL_RETRIES) {
+      return `${failed.action || failed.kind}失败：${failed.lastError || failed.message}。已重试 ${failed.retries ?? 0}/${MAX_EXTERNAL_RETRIES} 次，问题可以自动修正，所以安排重试。`;
+    }
     return `当前没有新的交接物可派。${workerById(plan.workerId)?.title ?? plan.workerId} 的工作还在进行或等待同步：${plan.activity}。`;
   }
   if (plan.kind === "wait-worker") {
@@ -386,6 +459,7 @@ export function explainPlan(
     input.engineering.prUrl ? `PR：${input.engineering.prUrl}` : "PR：尚无",
     `测试结论：${input.testVerdict}`,
     `CEO 决定：${latest}`,
+    executionProgress(input),
   ];
   if (ctx.job === "running") progressParts.push(`正在执行：${ctx.jobLabel || "岗位工作中"}`);
 

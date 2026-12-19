@@ -118,6 +118,7 @@ function plannerContext(input: PlannerInput, ctx: { name: string; idea: string; 
     `研发重试次数：${eng.retries ?? 0}`,
     `PR：${eng.prUrl || "无"}`,
     `测试结论：${input.testVerdict}`,
+    executionContext(input),
     `当前任务：${ctx.job === "running" ? ctx.jobLabel || "进行中" : "空闲"}`,
     `合法选项（只能选其中一个）：\n${legal.join("\n")}`,
     "kind 只能是：handoff、wait-ceo、engineering-start、track、wait-worker、idle、stopped。",
@@ -202,6 +203,22 @@ export async function decidePlanner(
   return acceptPlannerOutput(input, ctx, retry) ?? fallback;
 }
 
+function executionContext(input: PlannerInput): string {
+  const executions = Object.values(input.executions ?? {}).filter(Boolean);
+  if (!executions.length) return "对外动作执行状态：尚无记录";
+  return `对外动作执行状态：${executions
+    .map((item) => {
+      const fail =
+        item!.status === "failed"
+          ? `，失败原因：${item!.lastError || item!.message}，已重试 ${item!.retries ?? 0} 次`
+          : item!.message
+            ? `，${item!.message}`
+            : "";
+      return `${item!.action || item!.kind} ${item!.status}${fail}`;
+    })
+    .join("；")}`;
+}
+
 function pendingNotice(project: ProjectState, input: PlannerInput): string {
   const pending = pendingCeoDecisions(project.stage, input.present, input.decisions, pendingContext(input.engineering, input.testVerdict));
   if (!pending.length) return "";
@@ -244,6 +261,7 @@ export async function composeMainReply(
           `研发重试：已重试 ${eng.retries ?? 0} 次`,
           `PR：${eng.prUrl || "无"}`,
           eng.status === "failed" && (eng.retries ?? 0) >= 3 ? "研发多次失败，需要 CEO 决定是否继续。" : "",
+          executionContext(input),
           `待批准（由代码判定，不可更改）：${pending.join("、") || "无"}`,
           `CEO 决定：${input.decisions.map((d) => `${d.id} ${d.outcome}：${d.note}`).join("；") || "无"}`,
           `Planner 最新判断：下一步 ${reasoning.nextAction}。原因：${reasoning.why}`,

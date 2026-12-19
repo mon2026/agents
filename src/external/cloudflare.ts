@@ -55,4 +55,44 @@ export class CloudflareClient {
     });
     if (!res.ok) throw new ServiceError(`Cloudflare 打开 ${name} 的公开访问失败（${res.status}）：${await cfError(res)}`, 502);
   }
+
+  async createAssetUploadSession(
+    name: string,
+    manifest: Record<string, { hash: string; size: number }>,
+  ): Promise<{ jwt: string; buckets: string[][] }> {
+    const res = await this.call("POST", `/accounts/${this.accountId}/workers/scripts/${name}/assets-upload-session`, { manifest });
+    if (!res.ok) throw new ServiceError(`Cloudflare 创建 ${name} 资源上传会话失败（${res.status}）：${await cfError(res)}`, 502);
+    const body = (await res.json()) as { result?: { jwt?: string; buckets?: string[][] } };
+    if (!body.result?.jwt) throw new ServiceError(`Cloudflare 没有返回 ${name} 的资源上传凭证`, 502);
+    return { jwt: body.result.jwt, buckets: body.result.buckets ?? [] };
+  }
+
+  async uploadAssetBucket(jwt: string, files: Record<string, string>): Promise<string | null> {
+    const form = new FormData();
+    for (const [hash, base64] of Object.entries(files)) {
+      form.append(hash, base64);
+    }
+    const res = await this.fetcher(`${CF_API}/accounts/${this.accountId}/workers/assets/upload?base64=true`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${jwt}` },
+      body: form,
+    });
+    if (!res.ok) throw new ServiceError(`Cloudflare 上传静态资源失败（${res.status}）：${await cfError(res)}`, 502);
+    const body = (await res.json()) as { result?: { jwt?: string } };
+    return body.result?.jwt ?? null;
+  }
+
+  async putScript(name: string, metadata: Record<string, unknown>, modules: { name: string; content: string }[]): Promise<void> {
+    const form = new FormData();
+    form.append("metadata", new Blob([JSON.stringify(metadata)], { type: "application/json" }));
+    for (const mod of modules) {
+      form.append(mod.name, new Blob([mod.content], { type: "application/javascript+module" }), mod.name);
+    }
+    const res = await this.fetcher(`${CF_API}/accounts/${this.accountId}/workers/scripts/${name}`, {
+      method: "PUT",
+      headers: { Authorization: `Bearer ${this.token}` },
+      body: form,
+    });
+    if (!res.ok) throw new ServiceError(`Cloudflare 部署 Worker ${name} 失败（${res.status}）：${await cfError(res)}`, 502);
+  }
 }

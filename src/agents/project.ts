@@ -4,6 +4,8 @@ import {
   GateError,
   assertCanGenerate,
   assertCanStartEngineering,
+  MAX_EXTERNAL_RETRIES,
+  canAutoFixExternal,
   checkExternalAction,
   pendingCeoDecisions,
   pendingContext,
@@ -57,6 +59,7 @@ import {
   EMPTY_EXECUTION,
   executeAdSpend,
   executeExternalQuote,
+  isWorkflowWriteDenied,
   pollPublicDeploy,
   startPublicDeploy,
   type ExternalExecution,
@@ -243,6 +246,7 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
       engineering: this.engineering(),
       testVerdict: this.state.testVerdict,
       forceKeys: forceKeys ?? null,
+      executions: this.executions(),
     };
   }
 
@@ -495,10 +499,11 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
   /** Main 把活交给 planner；planner 再按注册表派给 worker。 */
   private async kickPlanner(forceKeys?: string[]) {
     const engineeringFailed = this.engineering().status === "failed";
+    const externalFailed = Object.values(this.executions()).some((item) => item.status === "failed");
     this.patch({
       job: "running",
       jobLabel: "Planner 正在决定下一步",
-      lastError: engineeringFailed ? this.state.lastError : null,
+      lastError: engineeringFailed || externalFailed ? this.state.lastError : null,
       currentWorker: null,
     });
     this.log("main", "交给 Planner", forceKeys?.length ? `重做：${forceKeys.join("、")}` : "按当前进展派工");
@@ -549,6 +554,15 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
           const next = stageAfterHandoffs(this.state.stage, this.present());
           if (next !== this.state.stage) await this.setStage(next, "planner", "本阶段交接物已齐");
           continue;
+        }
+
+        if (plan.kind === "track") {
+          const failed = this.failedApprovedExecution();
+          if (failed && (failed.retries ?? 0) < MAX_EXTERNAL_RETRIES && canAutoFixExternal(failed.lastError || failed.message)) {
+            this.log("planner", "按失败原因重试对外动作", `${failed.action || failed.kind}：${failed.lastError || failed.message}`);
+            await this.executeExternal(failed.kind, {});
+            continue;
+          }
         }
 
         if (plan.kind === "engineering-start") {
@@ -754,7 +768,10 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
     );
     this.log(role, "执行前决策", `${workerDecision.source}｜${workerDecision.decision.slice(0, 300)}`);
     const execution = await this.executeExternal(input.kind, input);
-    if (execution.status === "failed") return { ok: false, status: 409, error: execution.message };
+    if (execution.status === "failed") {
+      await this.kickPlanner();
+      return { ok: false, status: 409, error: execution.message };
+    }
     return { ok: true, value: { check, executed: execution.executed, message: execution.message, execution } };
   }
 
@@ -773,10 +790,17 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
       `门禁已由代码判定允许。CEO 原文：${payload.note ?? ""}。模型不能改变这个判定。`,
     );
     this.log(role, "执行前决策", `${workerDecision.source}｜${workerDecision.decision.slice(0, 300)}`);
-    await this.executeExternal(payload.kind, payload);
+    const execution = await this.executeExternal(payload.kind, payload);
+    if (execution.status === "failed") await this.kickPlanner();
   }
 
   async pollPublicDeploy() {
+    const failedBefore = this.executions().public_deploy.status === "failed";
+    await this.pollPublicDeployOnce();
+    if (!failedBefore && this.executions().public_deploy.status === "failed") await this.kickPlanner();
+  }
+
+  private async pollPublicDeployOnce() {
     const current = this.executions().public_deploy;
     if (current.status !== "running") return;
     const polls = ((current as ExternalExecution & { polls?: number }).polls ?? 0) + 1;
@@ -789,7 +813,7 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
       if (result.status === "running") {
         if (polls >= MAX_DEPLOY_POLLS) {
           const message = "公开部署工作流长时间未结束，已停止跟踪";
-          this.saveExecution("public_deploy", { status: "failed", executed: false, message, url: null });
+          this.recordExternalFailure("public_deploy", message);
           this.log("ops", "公开部署失败", message);
           return;
         }
@@ -799,17 +823,56 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
       }
       if (result.status === "succeeded" && result.url) {
         this.saveEngineering({ publicUrl: result.url, publicDeployedAt: new Date().toISOString() });
-        this.saveExecution("public_deploy", { status: "succeeded", executed: true, message: result.message, url: result.url });
+        this.saveExecution("public_deploy", {
+          status: "succeeded",
+          executed: true,
+          message: result.message,
+          url: result.url,
+          lastError: null,
+        });
+        this.patch({ lastError: null });
         this.log("ops", "已公开部署", result.message);
         return;
       }
-      this.saveExecution("public_deploy", { status: "failed", executed: false, message: result.message, url: null });
+      this.recordExternalFailure("public_deploy", result.message);
       this.log("ops", "公开部署失败", result.message);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
-      this.saveExecution("public_deploy", { status: "failed", executed: false, message, url: null });
+      this.recordExternalFailure("public_deploy", message);
       this.log("ops", "公开部署失败", message);
     }
+  }
+
+  private failedApprovedExecution(): ExternalExecution | null {
+    const checks: { kind: ExternalActionKind; decision: "D2" | "D3" | "D4" }[] = [
+      { kind: "public_deploy", decision: "D2" },
+      { kind: "ad_spend", decision: "D3" },
+      { kind: "external_quote", decision: "D4" },
+    ];
+    const latest = new Map(this.decisions().map((d) => [d.id, d]));
+    for (const item of checks) {
+      if (latest.get(item.decision)?.outcome !== "批准") continue;
+      const execution = this.executions()[item.kind];
+      if (execution.status === "failed") return execution;
+    }
+    return null;
+  }
+
+  private recordExternalFailure(kind: ExternalActionKind, message: string): ExternalExecution {
+    const current = this.executions()[kind];
+    const retries = (current.retries ?? 0) + 1;
+    const action = EXTERNAL_ACTION_TITLES[kind];
+    const lastError = `${action}失败：${message}`;
+    this.patch({ lastError });
+    return this.saveExecution(kind, {
+      status: "failed",
+      executed: false,
+      message,
+      url: null,
+      retries,
+      lastError,
+      action,
+    });
   }
 
   private async executeExternal(
@@ -820,20 +883,39 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
     this.saveExecution(kind, { status: "running", executed: false, message: `正在执行「${title}」`, url: null });
     try {
       if (kind === "public_deploy") {
+        const previous = this.executions().public_deploy;
         const started = await startPublicDeploy({
           env: this.env,
           slug: this.state.slug,
           repoUrl: this.engineering().repoUrl,
           testVerdict: this.state.testVerdict,
+          preferDirect:
+            (previous.retries ?? 0) > 0 ||
+            isWorkflowWriteDenied(previous.lastError || previous.message || ""),
         });
+        if (started.status === "succeeded" && started.url) {
+          this.saveEngineering({ publicUrl: started.url, publicDeployedAt: new Date().toISOString() });
+          const execution = this.saveExecution(kind, {
+            status: "succeeded",
+            executed: true,
+            message: started.message,
+            url: started.url,
+            lastError: null,
+            action: title,
+          });
+          this.patch({ lastError: null });
+          this.log("ops", "已公开部署", started.message);
+          return execution;
+        }
         this.saveExecution(kind, {
           status: "running",
           executed: false,
           message: started.message,
           url: started.workflowUrl,
+          action: title,
         });
         this.log("ops", "已触发公开部署", started.message);
-        await this.pollPublicDeploy();
+        await this.pollPublicDeployOnce();
         return this.executions().public_deploy;
       }
       if (kind === "ad_spend") {
@@ -874,7 +956,7 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
       const message = err instanceof Error ? err.message : String(err);
       const actor = kind === "public_deploy" ? "ops" : kind === "ad_spend" ? "growth" : "sales";
       this.log(actor, `${title}失败`, message);
-      return this.saveExecution(kind, { status: "failed", executed: false, message, url: null });
+      return this.recordExternalFailure(kind, message);
     }
   }
 
