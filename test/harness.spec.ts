@@ -3,7 +3,7 @@ import { HANDOFFS } from "../src/domain/catalog";
 import { EMPTY_ENGINEERING, type Decision } from "../src/domain/types";
 import { replyToCeo, reportToCeo } from "../src/harness/main";
 import { describeHarness, explainPlan, nextHandoff, planNext, type PlannerInput } from "../src/harness/planner";
-import { WORKERS, workerById } from "../src/harness/registry";
+import { MAIN_AGENT, PLANNER_AGENT, WORKERS, workerById } from "../src/harness/registry";
 
 const d1 = (outcome: string): Decision => ({
   id: "D1",
@@ -33,6 +33,10 @@ describe("worker 注册表可扩展", () => {
       expect(w!.tools.length).toBeGreaterThan(0);
     }
     expect(WORKERS.every((w) => w.prompt && w.tools.length)).toBe(true);
+    expect(MAIN_AGENT.prompt.length).toBeGreaterThan(20);
+    expect(PLANNER_AGENT.prompt.length).toBeGreaterThan(20);
+    const prompts = [MAIN_AGENT.prompt, PLANNER_AGENT.prompt, ...WORKERS.map((w) => w.prompt)].join("\n");
+    expect(prompts).not.toMatch(/test-ceo-token|test-cursor-key|test-github-token|DEEPSEEK_KEY|sk-/);
   });
 
   it("每份交接物都归属已注册的 worker，planner 不写死角色名单", () => {

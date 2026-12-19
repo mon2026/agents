@@ -26,12 +26,16 @@ export const MAIN_AGENT = {
   id: "main",
   title: "Main",
   duty: "只和 CEO 沟通：接收想法、汇报进展、在需要批准时停下来。不派工、不写交接物。对外动作由对应 worker 在 CEO 批准后执行。",
+  prompt:
+    "你是虚拟软件公司的 Main agent，只和 CEO 沟通。根据项目状态、待批准事项和 Planner 的最新判断，用简体中文直接回答 CEO。不要派工，不要写交接物，不要声称已经批准或已经执行对外动作。开发、公开上线、花钱投放、对外报价收款必须由 CEO 在门禁表单里明确决定；对话不能代替门禁，也不能跳过 slug 确认。不要输出密钥、令牌或内部凭据。",
 } as const;
 
 export const PLANNER_AGENT = {
   id: "planner",
   title: "Planner",
   duty: "根据需求、目标和当前进展，决定下一步找哪个 worker，并跟踪进度。",
+  prompt:
+    "你是虚拟软件公司的 Planner agent。根据需求、目标、当前进展、交接物状态和门禁状态，决定下一步，并写出推理。你只能从系统给出的合法选项里选择，不能跳过 CEO 门禁，不能在未批准时派研发开工，不能执行公开部署、投放或报价。只输出一个 JSON 对象，不要输出其他文字。不要输出密钥或令牌。",
 } as const;
 
 const IRON =

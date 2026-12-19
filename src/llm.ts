@@ -127,6 +127,50 @@ async function runDeepSeek(key: string, model: string, messages: Messages, fetch
 
 const short = (err: unknown) => (err instanceof Error ? err.message : String(err)).slice(0, 200);
 
+export interface ChatResult {
+  text: string;
+  source: "workers-ai" | "deepseek";
+  model: string;
+  warning?: string;
+}
+
+/**
+ * 通用对话补全。先用 Workers AI；失败或没有绑定时改用 DeepSeek。
+ * 模板模式或两路都失败时返回 null，由调用方回退到规则逻辑。
+ * 提示词由调用方提供，这里不读取、不拼接任何密钥。
+ */
+export async function completeChat(
+  env: LlmEnv,
+  messages: Messages,
+  fetcher: typeof fetch = fetch,
+): Promise<ChatResult | null> {
+  if (env.LLM_MODE === "template") return null;
+  const failures: string[] = [];
+
+  if (env.AI) {
+    const model = env.AI_MODEL || DEFAULT_MODEL;
+    try {
+      return { text: await runWorkersAi(env.AI, model, messages), source: "workers-ai", model };
+    } catch (err) {
+      failures.push(`Workers AI 调用失败（${short(err)}）`);
+    }
+  } else {
+    failures.push("没有 Workers AI 绑定");
+  }
+
+  if (env.DEEPSEEK_KEY) {
+    const model = env.DEEPSEEK_MODEL || DEFAULT_DEEPSEEK_MODEL;
+    try {
+      const text = await runDeepSeek(env.DEEPSEEK_KEY, model, messages, fetcher);
+      return { text, source: "deepseek", model, warning: `${failures.join("；")}，已改用 DeepSeek` };
+    } catch (err) {
+      failures.push(`DeepSeek 调用失败（${short(err)}）`);
+    }
+  }
+
+  return null;
+}
+
 /** 先用 Workers AI；额度用完或调用失败时改用 DeepSeek；都不可用时回退为模板占位稿，流程不中断。 */
 export async function generateHandoff(
   env: LlmEnv,

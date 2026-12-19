@@ -451,11 +451,19 @@ function renderChat(f, project, messages) {
   });
 }
 
+function decisionSourceLabel(reasoning) {
+  if (reasoning.source === "deepseek") return `DeepSeek${reasoning.model ? `（${reasoning.model}）` : ""}`;
+  if (reasoning.source === "workers-ai") return `Workers AI${reasoning.model ? `（${reasoning.model}）` : ""}`;
+  if (reasoning.source === "rule-fallback") return "规则兜底";
+  return "未记录通道";
+}
+
 function fillReason(dl, reasoning) {
   dl.replaceChildren();
   const row = (k, v) => {
     dl.append(el("dt", {}, k), el("dd", {}, v || "—"));
   };
+  row("推理通道", decisionSourceLabel(reasoning));
   row("需求", reasoning.requirements);
   row("目标", reasoning.goals);
   row("当前进展", reasoning.progress);
