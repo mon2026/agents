@@ -125,16 +125,15 @@ public/                   CEO 控制台（原生 HTML/JS）
 test/                     测试
 ```
 
-## 部署（需要 CEO 批准，第一期未部署）
+## 部署（需要 CEO 批准）
 
-本仓库没有执行过 `wrangler deploy`。部署会在 Cloudflare 账号里创建 Worker 和 Durable Object，属于需要 CEO 拍板的动作。获批后的步骤：
+部署会在 Cloudflare 账号里创建 Worker 和 Durable Object，属于需要 CEO 拍板的动作。获批后的步骤：
 
 1. CEO 确认部署目标 Cloudflare 账号，以及是否接受 Workers AI 用量计费（Durable Objects 的 SQLite 存储在 Workers 免费计划可用；Workers AI 有每日免费额度，超出部分按量计费）。
-2. 决定访问入口。`wrangler.jsonc` 里 `workers_dev` 和 `preview_urls` 都是 `false`，部署后不会自动出现公开的 `*.workers.dev` 地址。建议用自定义域名或路由，并在前面加 Cloudflare Access 只允许 CEO 登录；CEO 令牌是第二道保护。
+2. 访问入口：CEO 已选定 `*.workers.dev` 地址（`workers_dev: true`），访问只靠 `CEO_TOKEN` 把关；`preview_urls` 保持关闭。以后如需更强保护，可改用自定义域名并加 Cloudflare Access。
 3. `npx wrangler login`（或使用账号自有的 API Token）。
 4. `npx wrangler secret put CEO_TOKEN`，填一个足够长的随机值；需要 Notion 时再 `npx wrangler secret put NOTION_TOKEN`。
 5. `npm run check` 通过后执行 `npx wrangler deploy --env=""`（使用带 Workers AI 的顶层配置；不要部署 `offline` 环境）。
-6. 在 `wrangler.jsonc` 加上第 2 步确定的 `routes`，或在控制台绑定自定义域名。
 
 回滚：`npx wrangler rollback` 回到上一版本代码；Durable Object 里的数据不随代码回滚。
 
