@@ -1,5 +1,5 @@
 import { Agent, getAgentByName } from "agents";
-import { HANDOFF_BY_KEY, handoffsForStage, roleTitle, type HandoffDef } from "../domain/catalog";
+import { HANDOFFS, HANDOFF_BY_KEY, handoffsForStage, roleTitle, type HandoffDef } from "../domain/catalog";
 import {
   GateError,
   assertCanGenerate,
@@ -646,6 +646,43 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
     return { ok: true, value: { reply, kicked: true } };
   }
 
+  /**
+   * CEO 对本项目澄清/修改方向：把原文写进项目记录（追加到想法原文），
+   * 并按新方向重做已存在的交接物（force 重做不受当前阶段限制，build 交接物仍受 D1 门禁）。
+   * 门禁状态不变；重做完成后推送通知到 Telegram 群。
+   */
+  async updateDirection(text: string): Promise<Result<{ reply: string }>> {
+    try {
+      if (!this.state.slug) return { ok: false, status: 404, error: "项目不存在" };
+      if (this.state.stage === "stopped") return { ok: false, status: 409, error: "项目已停止，不再接受方向调整" };
+      const trimmed = text.trim().slice(0, MAX_CHAT);
+      if (!trimmed) return { ok: false, status: 400, error: "消息不能为空" };
+      this.addMessage("ceo", trimmed);
+      this.log("ceo", "调整项目方向", trimmed.slice(0, 200));
+      const idea = `${this.state.idea}\n\nCEO 方向澄清（${shanghaiDate()}）：${trimmed}`.slice(0, 4000);
+      this.patch({ idea });
+      const present = this.present();
+      const redo = HANDOFFS.filter((d) => present.has(d.key));
+      let reply: string;
+      if (redo.length && this.state.job !== "running") {
+        await this.kickPlanner(redo.map((d) => d.key));
+        reply = [
+          `方向已更新并写入项目记录。正在按新方向重做 ${redo.length} 份文档（${redo.map((d) => d.title).join("、")}），完成后我会在这里汇报。`,
+          "门禁不受影响：D1 等决定仍等你批准，重做不会绕过任何门禁。",
+        ].join("\n");
+      } else if (this.state.job === "running") {
+        reply = `方向已更新并写入项目记录。岗位正在工作中，本轮完成后按新方向继续。`;
+      } else {
+        reply = `方向已更新并写入项目记录。当前没有已生成的文档需要重做。`;
+      }
+      this.addMessage("main", reply);
+      this.log("main", "回复 CEO", reply.slice(0, 200));
+      return { ok: true, value: { reply } };
+    } catch (err) {
+      return fail(err);
+    }
+  }
+
   /** Main 把活交给 planner；planner 再按注册表派给 worker。 */
   private async kickPlanner(forceKeys?: string[]) {
     const engineeringFailed = this.engineering().status === "failed";
@@ -678,6 +715,11 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
           if (pending.length) this.log("main", "停下来等 CEO 批准", pending.join("、"));
           else this.log("main", "向 CEO 汇报进展", "指定交接物已重做");
           this.addMessage("main", await this.mainReply(undefined, { ...EMPTY, ...this.state, job: "idle", jobLabel: null }));
+          await this.notifyTelegramText(
+            `【${this.state.name}】（${this.state.slug}）指定文档已重做完成，请到控制台过目。${
+              pending.length ? `仍待你批准：${pending.join("、")}。` : ""
+            }`,
+          );
           return;
         }
         const decided = await decidePlanner(this.env, this.plannerInput(remaining), {
@@ -1589,6 +1631,18 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
     this.log("ops", "登记内部预览部署（非公开上线）", `${url.origin}${input.note ? `；${input.note}` : ""}`);
     await this.queue("notifyTelegramPending", {});
     return { ok: true, value: next };
+  }
+
+  /** 往 CEO 的 Telegram 群发一条纯文本通知；未配置或未绑定群时静默跳过。 */
+  private async notifyTelegramText(text: string): Promise<void> {
+    try {
+      const hq = await this.hq();
+      const chatId = this.env.TELEGRAM_CHAT_ID ?? (await hq.getSetting("telegram_chat_id")) ?? null;
+      if (!this.env.TELEGRAM_BOT_TOKEN || !chatId) return;
+      await sendTelegramMessage({ env: this.env, chatId, text: text.slice(0, 3800) });
+    } catch (err) {
+      this.log("system", "Telegram 通知失败", err instanceof Error ? err.message : String(err));
+    }
   }
 
   /**

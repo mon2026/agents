@@ -29,6 +29,29 @@ describe("CEO 群消息意图识别（规则回退）", () => {
     expect((await classifyCeoMessage(templateEnv, "有哪些项目", projects)).intent.kind).toBe("list-projects");
   });
 
+  it("方向澄清识别为 redirect：写进项目记录并按新方向重做", async () => {
+    const d = await classifyCeoMessage(templateEnv, "先不批 D1，跑付平台 指的是 给chat gpt，gemini 等大模型做的跑付平台", [
+      { slug: "paofu", name: "跑付平台", stage: "feasibility", createdAt: "", updatedAt: "2026-12-20T06:00:00Z", idea: "调研一下跑付平台" },
+      ...projects,
+    ]);
+    expect(d.intent.kind).toBe("redirect");
+    if (d.intent.kind === "redirect") expect(d.intent.matchedSlug).toBe("paofu");
+  });
+
+  it("行动指令和同主题请求识别为 continue：续接匹配项目（无匹配时默认最近更新项目）", async () => {
+    const start = await classifyCeoMessage(templateEnv, "开始", projects);
+    expect(start.intent.kind).toBe("continue");
+    if (start.intent.kind === "continue") {
+      // 「开始」没点名项目，默认最近更新的项目（这里两个项目 updatedAt 相同，取列表第一个 alert）
+      expect(["alert", "llm-harness-smoke"]).toContain(start.intent.matchedSlug);
+    }
+    const same = await classifyCeoMessage(templateEnv, "继续做加密货币插针的监控提醒", projects);
+    expect(same.intent.kind).toBe("continue");
+    if (same.intent.kind === "continue") expect(same.intent.matchedSlug).toBe("alert");
+    const research = await classifyCeoMessage(templateEnv, "调研一下做一个加密货币插针监控", projects);
+    expect(research.intent.kind).toBe("continue");
+  });
+
   it("相似项目匹配：项目名/slug 直接出现，或关键词重合", () => {
     expect(ruleMatchProject("调研一下做一个加密货币插针监控", projects)).toBe("alert");
     expect(ruleMatchProject("看看 alert 项目", projects)).toBe("alert");
