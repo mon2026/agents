@@ -32,6 +32,8 @@ export interface HandoffDef {
   research?: boolean;
   /** 发现类交接物：产出后从中提取可行动意图（fix/follow-up），交 Planner 统一规划（可跨角色派工）。 */
   extractIntents?: boolean;
+  /** 需 CEO 过目/审批的交接物：产出后推送 TG 群（摘要 + Notion 完整文档链接）。 */
+  ceoReview?: boolean;
 }
 
 const FACT_RULE =
@@ -48,6 +50,7 @@ export const HANDOFFS: HandoffDef[] = [
     dependsOn: [],
     guidance: "只根据 CEO 想法原文写，不扩写成另一个产品。信息不足之处列入「待 CEO 确认的问题」。",
     research: true,
+    ceoReview: true,
   },
   {
     key: "competitor-research",
@@ -60,6 +63,7 @@ export const HANDOFFS: HandoffDef[] = [
     guidance: `${FACT_RULE} 末尾「交给监控的初始名单」列 3 到 6 个名称。`,
     research: true,
     extractIntents: true,
+    ceoReview: true,
   },
   {
     key: "watchlist",
@@ -72,6 +76,7 @@ export const HANDOFFS: HandoffDef[] = [
     guidance: `名单必须只来自竞品调研里的初始名单。${FACT_RULE}`,
     research: true,
     extractIntents: true,
+    ceoReview: true,
   },
   {
     key: "baseline",
@@ -84,6 +89,7 @@ export const HANDOFFS: HandoffDef[] = [
     guidance: `基线只记录监控名单内的对象。${FACT_RULE}`,
     research: true,
     extractIntents: true,
+    ceoReview: true,
   },
   {
     key: "feasibility",
@@ -95,6 +101,7 @@ export const HANDOFFS: HandoffDef[] = [
     dependsOn: ["idea-card", "competitor-research", "baseline"],
     guidance: "给出建议做、建议不做或建议先做更小验证之一，并明确写「本建议不是 CEO 决定」。",
     research: true,
+    ceoReview: true,
   },
   {
     key: "requirements-acceptance",
@@ -105,6 +112,7 @@ export const HANDOFFS: HandoffDef[] = [
     template: "requirements-acceptance",
     dependsOn: ["idea-card", "feasibility"],
     guidance: "验收清单用 A1、A2…编号，至少 4 条。写清禁止对外承诺清单，供研发、测试、运维、投放、销售共用。",
+    ceoReview: true,
   },
   {
     key: "engineering-delivery",

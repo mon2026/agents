@@ -794,7 +794,7 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
           // 意图队列里排队的意图已由 Planner 规划执行完毕，标记完成
           this.completeQueuedIntents();
           await this.notifyTelegramText(
-            `【${this.state.name}】（${this.state.slug}）指定文档已重做完成，请到控制台过目。${
+            `【${this.state.name}】（${this.state.slug}）指定文档已按新方向重做完成，重做后的文档已逐份推送到本群（含 Notion 完整链接），请直接在此过目。${
               pending.length ? `仍待你批准：${pending.join("、")}。` : ""
             }`,
           );
@@ -957,6 +957,8 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
       this.log(def.role, `交出${def.title}`, gen.warning ? `${how}；${gen.warning}` : how);
       this.finishInvocation(seq, "succeeded", content, gen.warning ?? null);
       await this.syncToNotion(def.key, def.title, content, old?.notionPageId ?? null);
+      // 需 CEO 过目的交接物：推送 TG 群（摘要 + Notion 完整文档链接），CEO 不用登录网站。
+      if (def.ceoReview) await this.pushHandoffToTelegram(def, content);
       // 发现类交接物：从产出里提取可行动意图（如运维发现线上报错→修复意图），交 Planner 统一规划（可跨角色派工）
       if (def.extractIntents) {
         const found = await extractActionableIntents(this.env, { roleTitle: roleTitle(def.role), title: def.title, content });
@@ -1766,22 +1768,58 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
   async notifyTelegramPending(): Promise<void> {
     try {
       const pending = pendingCeoDecisions(this.state.stage, this.present(), this.decisions(), this.pendingCtx());
-      if (!pending.length) return;
-      const key = `${this.state.stage}:${pending.join(",")}`;
+      // 失败升级 CEO 时（对外动作重试到上限、研发停摆等）即使没有待批门禁，也要把错误推进群。
+      const err = this.state.lastError?.slice(0, 200) ?? "";
+      if (!pending.length && !err) return;
+      const key = `${this.state.stage}:${pending.join(",")}:${err.slice(0, 120)}`;
       if (key === this.state.telegramPendingKey) return;
       const hq = await this.hq();
       const chatId = this.env.TELEGRAM_CHAT_ID ?? (await hq.getSetting("telegram_chat_id")) ?? null;
       if (!this.env.TELEGRAM_BOT_TOKEN || !chatId) return;
       const lines = pending.map((id) => `• ${id} ${DECISION_TITLES[id]}`);
+      const parts = [`【${this.state.name}】（${this.state.slug}）`];
+      if (pending.length) parts.push(`等待 CEO 批准：\n${lines.join("\n")}`);
+      if (err) parts.push(`⚠️ 需要处理：${err}`);
+      parts.push(pending.length ? "点按钮直接批准或拒绝；要改条件就回复本条。" : "回复本条消息告诉我怎么处理。");
       await sendTelegramMessage({
         env: this.env,
         chatId,
-        text: `【${this.state.name}】（${this.state.slug}）\n等待 CEO 批准：\n${lines.join("\n")}\n点下方按钮一键批准；要拒绝或改条件请到控制台。`,
-        buttons: pending.map((id) => ({ text: `批准 ${id}`, data: `approve:${this.state.slug}:${id}` })),
+        text: parts.join("\n"),
+        buttons: pending.length
+          ? pending.map((id) => [
+              { text: `批准 ${id}`, data: `approve:${this.state.slug}:${id}` },
+              { text: `拒绝 ${id}`, data: `reject:${this.state.slug}:${id}` },
+            ])
+          : undefined,
       });
       this.patch({ telegramPendingKey: key });
     } catch (err) {
       this.log("system", "Telegram 待批推送失败", err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  /**
+   * 需 CEO 过目的交接物产出后推送 TG 群：摘要 + Notion 完整文档链接。
+   * Telegram 单条上限 4096 字，摘要截断并给完整链接；推送失败不影响项目推进。
+   */
+  private async pushHandoffToTelegram(def: HandoffDef, content: string): Promise<void> {
+    try {
+      const hq = await this.hq();
+      const chatId = this.env.TELEGRAM_CHAT_ID ?? (await hq.getSetting("telegram_chat_id")) ?? null;
+      if (!this.env.TELEGRAM_BOT_TOKEN || !chatId) return;
+      const row = this.sql<{ notion_page_id: string | null }>`SELECT notion_page_id FROM handoffs WHERE key = ${def.key}`;
+      const pageId = row[0]?.notion_page_id ?? null;
+      const link = pageId ? `https://www.notion.so/${pageId.replace(/-/g, "")}` : null;
+      const LIMIT = 2400;
+      const summary = content.length > LIMIT ? `${content.slice(0, LIMIT)}\n\n…（以上为节选）` : content;
+      const footer = link ? `完整文档（Notion）：${link}` : "完整文档见控制台（Notion 未同步）";
+      await sendTelegramMessage({
+        env: this.env,
+        chatId,
+        text: `【${this.state.name}】（${this.state.slug}）${roleTitle(def.role)}交出「${def.title}」，请 CEO 过目：\n\n${summary}\n\n${footer}`,
+      });
+    } catch (err) {
+      this.log("system", "Telegram 文档推送失败（不影响项目推进）", err instanceof Error ? err.message : String(err));
     }
   }
 }

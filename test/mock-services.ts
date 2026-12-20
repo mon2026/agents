@@ -203,6 +203,14 @@ export async function mockServices(request: Request): Promise<Response> {
     return json({ choices: [{ message: { content: "# DeepSeek 草稿" } }] });
   }
 
+  // Notion：建页返回固定 id，供交接物推送 TG 时拼完整文档链接。
+  if (url.host === "api.notion.com") {
+    if (request.method === "POST" && url.pathname === "/v1/pages") {
+      return json({ object: "page", id: `11111111-2222-3333-4444-${String(++seq).padStart(12, "0")}` });
+    }
+    return json({ object: "page", id: "ok" });
+  }
+
   if (url.host === "api.telegram.org") {
     const method = url.pathname.split("/").pop();
     if (method === "sendMessage") return json({ ok: true, result: { message_id: ++seq } });

@@ -174,7 +174,8 @@ describe("Notion 同步（可选）", () => {
   });
 
   it("默认使用全局 fetch 时不会出现 Illegal invocation", async () => {
-    await expect(new NotionClient("t").createPage("p", "t", "x")).rejects.toThrow("599");
+    // outbound mock 会应答 api.notion.com；能正常拿到页面 id 即证明全局 fetch 可用。
+    await expect(new NotionClient("t").createPage("p", "t", "x")).resolves.toBeTypeOf("string");
   });
 
   it("Notion 报错时抛出带状态码的错误", async () => {

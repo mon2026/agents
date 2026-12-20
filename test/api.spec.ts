@@ -91,7 +91,7 @@ describe("鉴权", () => {
     expect(r.body).toMatchObject({
       ok: true,
       llm: "template",
-      notion: false,
+      notion: true,
       ceoTokenConfigured: true,
       cursorConfigured: true,
       githubConfigured: true,
@@ -909,26 +909,42 @@ describe("Telegram 群聊与门禁批准", () => {
     expect((await outboundCalls()).length).toBe(before);
   });
 
-  it("待批事项推送到绑定群且同一批只推一次；按钮批准走和 console 相同的门禁", async () => {
+  it("待批事项推送到绑定群且同一批只推一次；按钮批准/拒绝走和 console 相同的门禁", async () => {
     const slug = "tg-approve";
     // 绑定群（幂等：已绑定同一群时只是重申 CEO 用户）
     expect((await tgUpdate(tgMessage(9099, -100777, 42, "/bind"))).status).toBe(200);
     await readyForPublicDeploy(slug);
+    // ceoReview 交接物（想法卡/竞品调研/监控名单/基线/可行性/需求验收）产出即推群，带 Notion 完整文档链接
+    let docs: SentMessage[] = [];
+    for (let i = 0; i < 80; i++) {
+      docs = (await sentMessages(slug)).filter((m) => m.text.includes("请 CEO 过目"));
+      if (docs.length >= 6) break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    expect(docs.length).toBe(6);
+    expect(docs[0].text).toContain("产品经理交出「想法卡」");
+    expect(docs[0].text).toContain("完整文档（Notion）：https://www.notion.so/");
+    expect(docs.some((m) => m.text.includes("市场与竞品调研"))).toBe(true);
+    expect(docs.some((m) => m.text.includes("第一期需求与验收"))).toBe(true);
+    // 两批待批各推一条：feasibility 的 D1，测试通过后的 D2/D3/D4/D6
     let pushes: SentMessage[] = [];
     for (let i = 0; i < 80; i++) {
-      pushes = await sentMessages(slug);
+      pushes = (await sentMessages(slug)).filter((m) => m.text.includes("等待 CEO 批准"));
       if (pushes.length >= 2) break;
       await new Promise((r) => setTimeout(r, 100));
     }
-    // 两批待批各推一条：feasibility 的 D1，测试通过后的 D2/D3/D4/D6
     expect(pushes.length).toBe(2);
     expect(pushes[0].text).toContain("D1 是否进入可行性之后的开发");
-    expect(pushes[0].reply_markup!.inline_keyboard[0].map((b) => b.callback_data)).toEqual([`approve:${slug}:D1`]);
+    expect(pushes[0].reply_markup!.inline_keyboard[0].map((b) => b.callback_data)).toEqual([
+      `approve:${slug}:D1`,
+      `reject:${slug}:D1`,
+    ]);
     expect(pushes[1].text).toContain("等待 CEO 批准");
     expect(pushes[1].text).toContain("是否公开上线");
-    const buttons = pushes[1].reply_markup!.inline_keyboard[0].map((b) => b.callback_data);
+    const buttons = pushes[1].reply_markup!.inline_keyboard.flatMap((row) => row.map((b) => b.callback_data));
     expect(buttons).toContain(`approve:${slug}:D2`);
     expect(buttons).toContain(`approve:${slug}:D6`);
+    expect(buttons).toContain(`reject:${slug}:D6`);
     // 未批准前不执行公开部署
     expect((await snapshot(slug)).executions.public_deploy.status).toBe("idle");
     // 同一批待批再触发一次（refresh）不重复推
@@ -936,7 +952,7 @@ describe("Telegram 群聊与门禁批准", () => {
     expect(keyAfterPush).toBeTruthy();
     await engineering(slug, { op: "refresh" });
     await new Promise((r) => setTimeout(r, 400));
-    expect((await sentMessages(slug)).length).toBe(2);
+    expect((await sentMessages(slug)).filter((m) => m.text.includes("等待 CEO 批准")).length).toBe(2);
     expect((await snapshot(slug)).project.telegramPendingKey).toBe(keyAfterPush);
     // 非绑定的 CEO 用户点按钮：拒绝，不产生决定
     expect((await tgUpdate(tgCallback(9101, -100777, 99, `approve:${slug}:D2`))).status).toBe(200);
@@ -957,15 +973,66 @@ describe("Telegram 群聊与门禁批准", () => {
     // 批准后新待批（D3/D4/D6）再推一条，不再包含 D2（确认消息没有键盘，过滤掉）
     let after: SentMessage[] = [];
     for (let i = 0; i < 80; i++) {
-      after = (await sentMessages(slug)).filter((m) => m.reply_markup);
+      after = (await sentMessages(slug)).filter((m) => m.reply_markup && m.text.includes("等待 CEO 批准"));
       if (after.length >= 3) break;
       await new Promise((r) => setTimeout(r, 100));
     }
     expect(after.length).toBe(3);
-    const buttons2 = after[2].reply_markup!.inline_keyboard[0].map((b) => b.callback_data);
-    expect(buttons2).not.toContain(`approve:${slug}:D2`);
-    // D2 批准后进入 operate 阶段，此时门禁只待批社媒渠道（D6/D7，和 console 拍板区一致）
-    expect(buttons2).toEqual([`approve:${slug}:D6`, `approve:${slug}:D7`]);
+    const rows2 = after[2].reply_markup!.inline_keyboard.map((row) => row.map((b) => b.callback_data));
+    expect(rows2[0]).not.toContain(`approve:${slug}:D2`);
+    // D2 批准后进入 operate 阶段，此时门禁只待批社媒渠道（D6/D7，和 console 拍板区一致），每行一对批准/拒绝
+    expect(rows2).toEqual([
+      [`approve:${slug}:D6`, `reject:${slug}:D6`],
+      [`approve:${slug}:D7`, `reject:${slug}:D7`],
+    ]);
+  });
+
+  it("CEO 点拒绝按钮：走 decide 门禁记录不批准，不执行对外动作", async () => {
+    const slug = "tg-reject";
+    await readyForPublicDeploy(slug);
+    let pushes: SentMessage[] = [];
+    for (let i = 0; i < 80; i++) {
+      pushes = (await sentMessages(slug)).filter((m) => m.text.includes("等待 CEO 批准"));
+      if (pushes.length) break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    expect(pushes.length).toBeGreaterThan(0);
+    expect((await tgUpdate(tgCallback(9150, -100777, 42, `reject:${slug}:D2`))).status).toBe(200);
+    const s = await snapshot(slug);
+    expect(s.decisions.at(-1)).toMatchObject({
+      id: "D2",
+      outcome: "不批准",
+      note: "Telegram 一键拒绝",
+      recordedBy: "ceo-telegram",
+    });
+    expect(s.executions.public_deploy.status).toBe("idle");
+    const answers = (await outboundCalls()).filter((c) => c.url.endsWith("/answerCallbackQuery"));
+    expect(answers.at(-1)!.body).toMatchObject({ text: "已拒绝 D2" });
+  });
+
+  it("失败升级 CEO 时待批推送带上错误信息，同一个错误不重复推", async () => {
+    const slug = "tg-deploy-fail";
+    await readyForPublicDeploy(slug);
+    expect((await decide(slug, { id: "D2", outcome: "批准", note: "公开上线" })).status).toBe(200);
+    await waitForDeploy(slug, ["failed"]);
+    let pushes: SentMessage[] = [];
+    for (let i = 0; i < 80; i++) {
+      pushes = (await sentMessages(slug)).filter((m) => m.text.includes("需要处理"));
+      if (pushes.length) break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    // 工作流部署与直连部署的失败原因不同，各自升级一次；每条都带错误原因
+    expect(pushes.length).toBeGreaterThanOrEqual(1);
+    for (const p of pushes) {
+      expect(p.text).toContain("⚠️ 需要处理");
+      expect(p.text).toContain("公开部署失败");
+    }
+    const keyAfter = (await snapshot(slug)).project.telegramPendingKey;
+    await engineering(slug, { op: "refresh" });
+    await new Promise((r) => setTimeout(r, 400));
+    const after = (await sentMessages(slug)).filter((m) => m.text.includes("需要处理"));
+    expect(after.length).toBe(pushes.length);
+    expect((await snapshot(slug)).project.telegramPendingKey).toBe(keyAfter);
   });
 
   it("CEO 配好令牌后可注册 webhook；setup 需要 CEO 令牌", async () => {
@@ -1172,7 +1239,7 @@ describe("Telegram 意图路由：登记与续接项目", () => {
     // 重做完成通知推到群里
     let done: SentMessage | undefined;
     for (let i = 0; i < 40; i++) {
-      done = (await sentTo(CHAT)).filter((m) => m.text.includes("已重做完成") && m.text.includes("pay-continue")).at(-1);
+      done = (await sentTo(CHAT)).filter((m) => m.text.includes("重做完成") && m.text.includes("pay-continue")).at(-1);
       if (done) break;
       await new Promise((r) => setTimeout(r, 100));
     }
