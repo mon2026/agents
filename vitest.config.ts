@@ -22,6 +22,7 @@ export default defineConfig({
           QUOTE_RECIPIENT: "buyer@example.com",
           STRIPE_SECRET_KEY: "test-stripe",
           X_ACCESS_TOKEN: "test-x-token",
+          TELEGRAM_BOT_TOKEN: "test-telegram-token",
         },
         outboundService: mockServices,
       },

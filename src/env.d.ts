@@ -32,4 +32,10 @@ interface Env {
   PAYMENT_API_TOKEN?: string;
   /** 可选：X API v2 用户访问令牌。D6 批准后发推需要，权限含 tweet.write。 */
   X_ACCESS_TOKEN?: string;
+  /** 可选：Telegram 机器人令牌。CEO 群聊通知和一键批准需要。 */
+  TELEGRAM_BOT_TOKEN?: string;
+  /** 可选：绑定的 CEO Telegram 群 chat id。不填时用群里 /bind 首次绑定的群。 */
+  TELEGRAM_CHAT_ID?: string;
+  /** 可选：Telegram webhook 的 secret_token。不填时复用 CEO_TOKEN。 */
+  TELEGRAM_WEBHOOK_SECRET?: string;
 }

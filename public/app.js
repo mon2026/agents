@@ -152,6 +152,8 @@ async function loadHealth() {
     el("span", {}, h.cloudflareDeployConfigured ? "公开部署：已配置" : "公开部署：缺 Cloudflare 凭据"),
     el("span", {}, h.adsConfigured ? "投放：已配置" : "投放：缺广告账户"),
     el("span", {}, h.quoteConfigured ? "报价收款：已配置" : "报价收款：缺通道"),
+    el("span", {}, h.twitterConfigured ? "推特：已配置" : "推特：未配置"),
+    el("span", {}, h.telegramConfigured ? "Telegram：已配置" : "Telegram：缺机器人令牌"),
   );
 }
 

@@ -30,3 +30,9 @@ CEO_TOKEN=change-me-local-token
 # EMAIL_API_TOKEN=
 # PAYMENT_API_URL=
 # PAYMENT_API_TOKEN=
+
+# 可选：CEO Telegram 群通知和一键批准。在 Telegram 找 @BotFather 创建机器人后配置；
+# 部署后用 CEO 令牌调用一次 POST /api/telegram/setup 注册 webhook，再在群里发 /bind 绑定。
+# TELEGRAM_BOT_TOKEN=
+# TELEGRAM_CHAT_ID=
+# TELEGRAM_WEBHOOK_SECRET=

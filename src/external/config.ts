@@ -15,8 +15,14 @@ export interface ExternalEnv {
   STRIPE_SECRET_KEY?: string;
   PAYMENT_API_URL?: string;
   PAYMENT_API_TOKEN?: string;
-  /** X API v2 用户访问令牌，需 tweet.write。D6 批准后发帖使用。 */
-  X_ACCESS_TOKEN?: string;
+    /** X API v2 用户访问令牌，需 tweet.write。D6 批准后发帖使用。 */
+    X_ACCESS_TOKEN?: string;
+    /** Telegram 机器人令牌。CEO 群聊通知和一键批准使用。 */
+    TELEGRAM_BOT_TOKEN?: string;
+    /** 绑定的 CEO Telegram 群 chat id；不填时用群里 /bind 首次绑定的群。 */
+    TELEGRAM_CHAT_ID?: string;
+    /** Telegram webhook 的 secret_token；不填时复用 CEO_TOKEN。 */
+    TELEGRAM_WEBHOOK_SECRET?: string;
 }
 
 export const COMPANY_WORKER_NAME = "virtual-software-company";
@@ -64,11 +70,20 @@ export function twitterMissing(env: ExternalEnv): string[] {
   return missing;
 }
 
+export function telegramMissing(env: ExternalEnv): string[] {
+  const missing: string[] = [];
+  if (!env.TELEGRAM_BOT_TOKEN) {
+    missing.push("TELEGRAM_BOT_TOKEN（Telegram 机器人令牌；在 Telegram 找 @BotFather 创建机器人后写入 Cloudflare Worker secret）");
+  }
+  return missing;
+}
+
 export function channelStatus(env: ExternalEnv) {
   return {
     cloudflareDeployConfigured: deployMissing(env).length === 0,
     adsConfigured: adsMissing(env).length === 0,
     quoteConfigured: quoteMissing(env).length === 0,
     twitterConfigured: twitterMissing(env).length === 0,
+    telegramConfigured: telegramMissing(env).length === 0,
   };
 }

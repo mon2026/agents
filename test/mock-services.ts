@@ -203,6 +203,16 @@ export async function mockServices(request: Request): Promise<Response> {
     return json({ choices: [{ message: { content: "# DeepSeek 草稿" } }] });
   }
 
+  if (url.host === "api.telegram.org") {
+    const method = url.pathname.split("/").pop();
+    if (method === "sendMessage") return json({ ok: true, result: { message_id: ++seq } });
+    if (method === "answerCallbackQuery") return json({ ok: true, result: true });
+    if (method === "setWebhook" || method === "getWebhookInfo") {
+      return json({ ok: true, result: { url: "https://virtual-software-company.moncici.workers.dev/api/telegram/webhook", pending_update_count: 0 } });
+    }
+    return json({ ok: true, result: {} });
+  }
+
   if (url.host === "api.cloudflare.com") {
     if (url.pathname.endsWith("/workers/subdomain")) return json({ success: true, result: { subdomain: "moncici" } });
     if (url.pathname.endsWith("/assets-upload-session") && request.method === "POST") {
