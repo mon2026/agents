@@ -206,7 +206,9 @@ export async function mockServices(request: Request): Promise<Response> {
   if (url.host === "api.cloudflare.com") {
     if (url.pathname.endsWith("/workers/subdomain")) return json({ success: true, result: { subdomain: "moncici" } });
     if (url.pathname.endsWith("/assets-upload-session") && request.method === "POST") {
-      return json({ success: true, result: { jwt: "upload-jwt", buckets: [] } });
+      const manifest = (body as { manifest?: Record<string, { hash: string }> } | null)?.manifest ?? {};
+      const hashes = Object.values(manifest).map((entry) => entry.hash);
+      return json({ success: true, result: { jwt: "upload-jwt", buckets: hashes.length ? [hashes] : [] } });
     }
     if (url.pathname.includes("/workers/assets/upload") && request.method === "POST") {
       return json({ success: true, result: { jwt: "complete-jwt" } }, 201);

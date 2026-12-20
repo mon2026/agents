@@ -1,4 +1,5 @@
 import { getAgentByName } from "agents";
+import { withAssetContentType } from "./assets";
 import { DECISION_OUTCOMES, EXTERNAL_ACTION_DECISION, type DecisionId, type ExternalActionKind } from "./domain/types";
 import { channelStatus } from "./external";
 import { notionEnabled } from "./notion";
@@ -209,6 +210,6 @@ export default {
         return error(500, "服务端错误");
       }
     }
-    return env.ASSETS.fetch(request);
+    return withAssetContentType(request, await env.ASSETS.fetch(request));
   },
 } satisfies ExportedHandler<Env>;

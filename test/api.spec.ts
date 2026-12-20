@@ -58,6 +58,30 @@ describe("鉴权", () => {
     expect(js).toContain("D6 是否在推特发帖");
   });
 
+  it("静态控制台资源带正确 Content-Type，未登录页包含登录表单", async () => {
+    const pages = [
+      ["/", "text/html; charset=utf-8"],
+      ["/index.html", "text/html; charset=utf-8"],
+      ["/app.js", "text/javascript; charset=utf-8"],
+      ["/style.css", "text/css; charset=utf-8"],
+    ] as const;
+    for (const [path, type] of pages) {
+      const res = await exports.default.fetch(`${BASE}${path}`);
+      expect(res.status).toBe(200);
+      expect(res.headers.get("Content-Type")).toBe(type);
+      expect(res.headers.get("X-Content-Type-Options")).toBe("nosniff");
+    }
+    const html = await (await exports.default.fetch(`${BASE}/`)).text();
+    const js = await (await exports.default.fetch(`${BASE}/app.js`)).text();
+    expect(html).toContain('id="login"');
+    expect(html).toContain("输入 CEO 令牌");
+    expect(html).toContain('id="login-form"');
+    expect(js).toContain("function showLogin");
+    expect(js).toContain("else showLogin()");
+    const session = await call("/session", { token: null });
+    expect(session.status).toBe(401);
+  });
+
   it("health 不需要令牌，且不泄露令牌", async () => {
     const r = await call("/health", { token: null });
     expect(r.status).toBe(200);
@@ -314,10 +338,14 @@ const outboundCalls = async (): Promise<Call[]> => (await fetch("https://mock.te
 const engineering = (slug: string, body: Record<string, string>) =>
   call(`/projects/${slug}/engineering`, { body: { confirm: slug, ...body } });
 
-async function waitForEngineering(slug: string, statuses: string[]): Promise<ProjectSnapshot> {
+async function waitForEngineering(
+  slug: string,
+  statuses: string[],
+  ready: (s: ProjectSnapshot) => boolean = () => true,
+): Promise<ProjectSnapshot> {
   for (let i = 0; i < 100; i++) {
     const s = await snapshot(slug);
-    if (statuses.includes(s.engineering.status)) return s;
+    if (statuses.includes(s.engineering.status) && ready(s)) return s;
     await new Promise((r) => setTimeout(r, 100));
   }
   throw new Error(`等待 ${slug} 研发状态 ${statuses.join("/")} 超时`);
@@ -342,7 +370,12 @@ describe("研发流水线：建仓 → Cursor 写代码 → 内部预览", () =>
   it("CEO 批准开发后自动建独立私有仓库并让 Cursor 写代码，密钥不出现在任何返回里", async () => {
     const slug = "eng-flow";
     await approvedProject(slug);
-    const s = await waitForEngineering(slug, ["coding"]);
+    // coding 先落盘、Cursor agent 地址要等 API 返回后才写入；等到两者都齐，避免轮询夹在中间。
+    const s = await waitForEngineering(
+      slug,
+      ["coding", "failed"],
+      (t) => t.engineering.cursorAgentUrl !== null || t.engineering.status === "failed",
+    );
     expect(s.engineering).toMatchObject({
       repoUrl: `https://github.com/mon2026/${slug}`,
       repoSource: "github-token",
@@ -554,6 +587,9 @@ describe("D2 公开部署失败回流", () => {
     const calls = await outboundCalls();
     expect(calls.some((c) => c.method === "PUT" && c.url.includes(`/repos/mon2026/${slug}/contents/.github/workflows/public-deploy.yml`))).toBe(true);
     expect(calls.some((c) => c.method === "PUT" && c.url.includes(`/workers/scripts/${slug}`))).toBe(true);
+    const upload = calls.find((c) => c.method === "POST" && c.url.includes("/workers/assets/upload"));
+    expect(upload).toBeTruthy();
+    expect(String(upload?.body ?? "")).toContain("text/html; charset=utf-8");
   });
 
   it("D2 失败后 Planner 收到原因并自动重试，成功后不再升级", async () => {
