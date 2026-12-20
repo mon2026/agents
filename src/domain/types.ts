@@ -11,26 +11,40 @@ export type Stage = (typeof STAGES)[number];
 /** Worker 角色 id。具体名单以 harness 注册表为准，新增角色不必改这个类型。 */
 export type RoleId = string;
 
+import { SOCIAL_CHANNELS, isSocialActionKind, socialChannelByActionKind, type SocialDecisionId } from "../external/social-channels";
+
 export type HarnessActor = "main" | "planner" | "ceo" | "system" | RoleId;
 
-export type DecisionId = "D1" | "D2" | "D3" | "D4" | "D5" | "D6";
+/** D1–D5 是核心门禁；社媒发帖门禁（D6 起）由渠道注册表提供，加渠道即自动扩展。 */
+export type DecisionId = "D1" | "D2" | "D3" | "D4" | "D5" | SocialDecisionId;
 
-export const DECISION_OUTCOMES: Record<DecisionId, readonly string[]> = {
+const CORE_DECISION_OUTCOMES: Record<"D1" | "D2" | "D3" | "D4" | "D5", readonly string[]> = {
   D1: ["做", "不做", "改方向", "只验证先不开发"],
   D2: ["批准", "不批准"],
   D3: ["批准", "不批准"],
   D4: ["批准", "不批准"],
   D5: ["继续", "转向", "停止"],
-  D6: ["批准", "不批准"],
 };
 
-export const DECISION_TITLES: Record<DecisionId, string> = {
+export const DECISION_OUTCOMES: Record<DecisionId, readonly string[]> = {
+  ...CORE_DECISION_OUTCOMES,
+  ...(Object.fromEntries(SOCIAL_CHANNELS.map((c) => [c.decisionId, ["批准", "不批准"]])) as unknown as Record<
+    SocialDecisionId,
+    readonly string[]
+  >),
+};
+
+const CORE_DECISION_TITLES: Record<"D1" | "D2" | "D3" | "D4" | "D5", string> = {
   D1: "是否进入可行性之后的开发",
   D2: "是否公开上线",
   D3: "是否花钱投放",
   D4: "是否对外报价和收款",
   D5: "继续、转向或停止",
-  D6: "是否在推特发帖",
+};
+
+export const DECISION_TITLES: Record<DecisionId, string> = {
+  ...CORE_DECISION_TITLES,
+  ...(Object.fromEntries(SOCIAL_CHANNELS.map((c) => [c.decisionId, c.decisionTitle])) as unknown as Record<SocialDecisionId, string>),
 };
 
 export interface Decision {
@@ -44,21 +58,27 @@ export interface Decision {
   recordedBy: "ceo-console" | "ceo-telegram";
 }
 
-export type ExternalActionKind = "public_deploy" | "ad_spend" | "external_quote" | "social_post";
+/** 对外动作：核心动作 + 社媒发帖（social_post:<渠道 id>，渠道来自注册表）。 */
+export type ExternalActionKind = "public_deploy" | "ad_spend" | "external_quote" | `social_post:${string}`;
 
-export const EXTERNAL_ACTION_DECISION: Record<ExternalActionKind, DecisionId> = {
-  public_deploy: "D2",
-  ad_spend: "D3",
-  external_quote: "D4",
-  social_post: "D6",
-};
+export function isExternalActionKind(kind: string): kind is ExternalActionKind {
+  if (kind === "public_deploy" || kind === "ad_spend" || kind === "external_quote") return true;
+  return isSocialActionKind(kind);
+}
 
-export const EXTERNAL_ACTION_TITLES: Record<ExternalActionKind, string> = {
-  public_deploy: "在 Cloudflare 公开部署",
-  ad_spend: "花钱投放",
-  external_quote: "对外报价和收款",
-  social_post: "在推特发帖",
-};
+export function externalActionDecision(kind: ExternalActionKind): DecisionId {
+  if (kind === "public_deploy") return "D2";
+  if (kind === "ad_spend") return "D3";
+  if (kind === "external_quote") return "D4";
+  return socialChannelByActionKind(kind)!.decisionId;
+}
+
+export function externalActionTitle(kind: ExternalActionKind): string {
+  if (kind === "public_deploy") return "在 Cloudflare 公开部署";
+  if (kind === "ad_spend") return "花钱投放";
+  if (kind === "external_quote") return "对外报价和收款";
+  return socialChannelByActionKind(kind)!.actionTitle;
+}
 
 export type JobStatus = "idle" | "running" | "error";
 
@@ -117,6 +137,8 @@ export interface ProjectState {
   notionPageId: string | null;
   /** 上一次已推送到 Telegram 群的待批集合（阶段:决定编号），用于同一批只推一次。 */
   telegramPendingKey?: string | null;
+  /** 开启的社媒发帖渠道 id。null = 市场运营还没给建议（按全部开启处理）。CEO 可在控制台调整。 */
+  socialChannels?: string[] | null;
 }
 
 /**

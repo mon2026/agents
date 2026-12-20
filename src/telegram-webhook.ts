@@ -168,7 +168,7 @@ async function handleCallback(query: TelegramCallbackQuery, env: Env): Promise<v
   if (!ceoUser) return void (await answer("还没有绑定 CEO：请先在本群发 /bind"));
   if (fromId !== ceoUser) return void (await answer("只有绑定的 CEO 能一键批准"));
 
-  const m = /^approve:([a-z0-9-]+):(D[1-6])$/.exec(data);
+  const m = /^approve:([a-z0-9-]+):(D\d+)$/.exec(data);
   if (!m) return void (await answer("未知的按钮"));
   const [, slug, idStr] = m;
   const id = idStr as DecisionId;

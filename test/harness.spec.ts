@@ -305,7 +305,7 @@ describe("对外动作失败后 Planner 回炉", () => {
   });
 
   const failedTweet = (lastError: string) => ({
-    kind: "social_post" as const,
+    kind: "social_post:x" as const,
     status: "failed" as const,
     executed: false,
     message: lastError,
@@ -326,7 +326,7 @@ describe("对外动作失败后 Planner 回炉", () => {
         ...approved,
         decisions: withD6,
         executions: {
-          social_post: failedTweet("推特发帖失败：X API 额度不足：X 已改为预付 credits 计费，请到 console.x.com 充值后重试"),
+          "social_post:x": failedTweet("推特发帖失败：X API 额度不足：X 已改为预付 credits 计费，请到 console.x.com 充值后重试"),
         },
       }),
     );
@@ -345,7 +345,7 @@ describe("对外动作失败后 Planner 回炉", () => {
         ...approved,
         decisions: withD6,
         executions: {
-          social_post: failedTweet(
+          "social_post:x": failedTweet(
             "推特发帖失败：缺少 X_ACCESS_TOKEN（X API v2 用户访问令牌，需 tweet.write；在 https://developer.x.com 申请后写入 Cloudflare Worker secret）。没有接通这些账号或接口，系统不会假装已经执行。",
           ),
         },

@@ -1,8 +1,9 @@
 import { handoffsForStage } from "./catalog";
+import { SOCIAL_CHANNELS, socialChannelByActionKind, socialChannelByDecision } from "../external/social-channels";
 import {
   DECISION_OUTCOMES,
-  EXTERNAL_ACTION_DECISION,
-  EXTERNAL_ACTION_TITLES,
+  externalActionDecision,
+  externalActionTitle,
   type Decision,
   type DecisionId,
   type ExternalActionKind,
@@ -58,6 +59,18 @@ export function validateDecision(
   const { stage } = project;
   if (stage === "stopped") throw new GateError("项目已停止，不再接受决定", 409);
 
+  const channel = socialChannelByDecision(input.id);
+  if (channel) {
+    if (stage !== "ceo-external" && stage !== "operate") {
+      throw new GateError(`${input.id} 只能在 ceo-external 或 operate 阶段作出，当前阶段为 ${stage}`, 409);
+    }
+    if (input.outcome !== "批准") return;
+    if (project.testVerdict !== "通过") {
+      throw new GateError(`测试结论为「${project.testVerdict}」，测试未通过不能批准${channel.name}发帖`, 409);
+    }
+    return;
+  }
+
   switch (input.id) {
     case "D1":
       if (stage !== "feasibility") {
@@ -70,18 +83,12 @@ export function validateDecision(
     case "D2":
     case "D3":
     case "D4":
-    case "D6":
       if (stage !== "ceo-external" && stage !== "operate") {
         throw new GateError(`${input.id} 只能在 ceo-external 或 operate 阶段作出，当前阶段为 ${stage}`, 409);
       }
       if (input.outcome !== "批准") return;
-      if ((input.id === "D2" || input.id === "D6") && project.testVerdict !== "通过") {
-        throw new GateError(
-          input.id === "D2"
-            ? `测试结论为「${project.testVerdict}」，测试未通过不能批准公开上线`
-            : `测试结论为「${project.testVerdict}」，测试未通过不能批准推特发帖`,
-          409,
-        );
+      if (input.id === "D2" && project.testVerdict !== "通过") {
+        throw new GateError(`测试结论为「${project.testVerdict}」，测试未通过不能批准公开上线`, 409);
       }
       if ((input.id === "D3" || input.id === "D4") && !input.limit?.trim()) {
         throw new GateError(
@@ -97,6 +104,10 @@ export function validateDecision(
 }
 
 export function stageAfterDecision(stage: Stage, d: DecisionInput): Stage {
+  const channel = socialChannelByDecision(d.id);
+  if (channel) {
+    return d.outcome === "批准" && stage === "ceo-external" ? "operate" : stage;
+  }
   switch (d.id) {
     case "D1":
       if (d.outcome === "做") return "build";
@@ -105,13 +116,13 @@ export function stageAfterDecision(stage: Stage, d: DecisionInput): Stage {
     case "D2":
     case "D3":
     case "D4":
-    case "D6":
       return d.outcome === "批准" && stage === "ceo-external" ? "operate" : stage;
     case "D5":
       if (d.outcome === "停止") return "stopped";
       if (d.outcome === "转向") return "feasibility";
       return stage;
   }
+  return stage;
 }
 
 /** 角色 agent 生成交接物之前的门禁。build 阶段的交接物必须有 CEO 的 D1「做」。 */
@@ -160,14 +171,14 @@ export interface ExternalActionCheck {
   reason: string;
 }
 
-/** 对外动作（公开部署、花钱投放、对外报价收款）只看本项目自己的 CEO 决定。 */
+/** 对外动作（公开部署、花钱投放、对外报价收款、各社媒渠道发帖）只看本项目自己的 CEO 决定。 */
 export function checkExternalAction(
-  project: Pick<ProjectState, "stage" | "testVerdict">,
+  project: Pick<ProjectState, "stage" | "testVerdict" | "socialChannels">,
   history: Decision[],
   kind: ExternalActionKind,
 ): ExternalActionCheck {
-  const decision = EXTERNAL_ACTION_DECISION[kind];
-  const title = EXTERNAL_ACTION_TITLES[kind];
+  const decision = externalActionDecision(kind);
+  const title = externalActionTitle(kind);
   if (!decision) return { allowed: false, decision: "D2", reason: `未知的对外动作：${kind}` };
   if (project.stage !== "ceo-external" && project.stage !== "operate") {
     return { allowed: false, decision, reason: `当前阶段 ${project.stage} 不允许「${title}」` };
@@ -178,8 +189,17 @@ export function checkExternalAction(
   if (kind === "public_deploy" && project.testVerdict !== "通过") {
     return { allowed: false, decision, reason: "测试未通过，不能公开部署" };
   }
-  if (kind === "social_post" && project.testVerdict !== "通过") {
-    return { allowed: false, decision, reason: "测试未通过，不能在推特发帖" };
+  const channel = socialChannelByActionKind(kind);
+  if (channel) {
+    const enabled = project.socialChannels === null || project.socialChannels === undefined
+      ? true
+      : project.socialChannels.includes(channel.id);
+    if (!enabled) {
+      return { allowed: false, decision, reason: `本项目未开启${channel.name}发帖渠道` };
+    }
+    if (project.testVerdict !== "通过") {
+      return { allowed: false, decision, reason: "测试未通过，不能在社媒发帖" };
+    }
   }
   return { allowed: true, decision, reason: `CEO 已批准「${title}」（${decision}）` };
 }
@@ -199,7 +219,7 @@ export const MAX_EXTERNAL_RETRIES = 3;
 
 /** 仓库名、文件路径、工作流写入被拒这类问题可以自动修正后重试。缺凭据要等 CEO 配置，不自动重试。 */
 export function canAutoFixExternal(reason: string): boolean {
-  if (/测试未通过|测试尚未完成|尚未批准|不能公开部署|不能在推特发帖|超过.*预算|超过.*价格|缺少 X_ACCESS_TOKEN|没有可发布的草稿/.test(reason)) {
+  if (/测试未通过|测试尚未完成|尚未批准|不能公开部署|不能在.*发帖|未开启.*渠道|超过.*预算|超过.*价格|缺少 [A-Z_]|没有可发布的草稿/.test(reason)) {
     return false;
   }
   return true;
@@ -209,7 +229,8 @@ export interface PendingContext {
   engineeringStatus?: string;
   engineeringRetries?: number;
   testVerdict?: string;
-  tweetDraftReady?: boolean;
+  /** 各社媒渠道是否开启、草稿是否就绪，key 是渠道 id。 */
+  socialChannels?: Record<string, { enabled: boolean; draftReady: boolean }>;
 }
 
 /** 研发多次失败后，需要 CEO 决定是否继续。 */
@@ -239,22 +260,32 @@ export function pendingCeoDecisions(
     const engineeringDone = ctx?.engineeringStatus === "test-passed" && ctx?.testVerdict === "通过";
     if (!engineeringDone) return [];
     const pending: DecisionId[] = (["D2", "D3", "D4"] as const).filter((id) => !latest[id]);
-    if (ctx?.tweetDraftReady && !latest.D6) pending.push("D6");
+    for (const channel of SOCIAL_CHANNELS) {
+      const state = ctx?.socialChannels?.[channel.id];
+      if (state?.enabled && state?.draftReady && !latest[channel.decisionId]) pending.push(channel.decisionId);
+    }
     return pending;
   }
-  if (stage === "operate" && ctx?.tweetDraftReady && !latest.D6) return ["D6"];
+  if (stage === "operate") {
+    const pending: DecisionId[] = [];
+    for (const channel of SOCIAL_CHANNELS) {
+      const state = ctx?.socialChannels?.[channel.id];
+      if (state?.enabled && state?.draftReady && !latest[channel.decisionId]) pending.push(channel.decisionId);
+    }
+    return pending;
+  }
   return [];
 }
 
 export function pendingContext(
   engineering: { status: string; retries?: number },
   testVerdict: string,
-  tweetDraftReady = false,
+  socialChannels?: Record<string, { enabled: boolean; draftReady: boolean }>,
 ): PendingContext {
   return {
     engineeringStatus: engineering.status,
     engineeringRetries: engineering.retries ?? 0,
     testVerdict,
-    tweetDraftReady,
+    socialChannels,
   };
 }

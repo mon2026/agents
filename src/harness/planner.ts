@@ -1,7 +1,8 @@
 import { HANDOFFS, HANDOFF_BY_KEY, type HandoffDef } from "../domain/catalog";
 import { MAX_ENGINEERING_RETRIES, MAX_EXTERNAL_RETRIES, canAutoFixExternal, isApproved, pendingCeoDecisions, pendingContext } from "../domain/gates";
-import type { Decision, EngineeringState, ExternalActionKind, ProjectState, Stage } from "../domain/types";
+import type { Decision, DecisionId, EngineeringState, ExternalActionKind, ProjectState, Stage } from "../domain/types";
 import type { ExternalExecution } from "../external";
+import { SOCIAL_CHANNELS } from "../external/social-channels";
 import { WORKERS, workerById } from "./registry";
 
 export type GenerationStage = "intake" | "feasibility" | "build";
@@ -14,10 +15,10 @@ export interface PlannerInput {
   testVerdict: ProjectState["testVerdict"];
   /** 重做指定交接物时传入；这些 key 即使已存在也要再做。 */
   forceKeys?: string[] | null;
-  /** D2/D3/D4 执行记录。失败时 Planner 必须看到原因和重试次数。 */
-  executions?: Partial<Record<ExternalActionKind, ExternalExecution>> | null;
-  /** 待批准的推特草稿。有正文后才把 D6 交给 CEO。 */
-  tweetDraft?: { text: string } | null;
+  /** 对外动作执行记录。失败时 Planner 必须看到原因和重试次数。 */
+  executions?: Partial<Record<string, ExternalExecution>> | null;
+  /** 各社媒渠道是否开启、草稿是否就绪；就绪后才把对应门禁交给 CEO。 */
+  socialChannels?: Record<string, { enabled: boolean; draftReady: boolean }> | null;
 }
 
 export type Plan =
@@ -32,18 +33,18 @@ export type Plan =
 function workerForExternal(kind: ExternalActionKind): string {
   if (kind === "ad_spend") return "growth";
   if (kind === "external_quote") return "sales";
-  if (kind === "social_post") return "marketing";
+  if (kind.startsWith("social_post:")) return "marketing";
   return "ops";
 }
 
 function failedApprovedExternal(input: PlannerInput): ExternalExecution | null {
   const executions = input.executions;
   if (!executions) return null;
-  const approved: { kind: ExternalActionKind; decision: "D2" | "D3" | "D4" | "D6" }[] = [
+  const approved: { kind: ExternalActionKind; decision: DecisionId }[] = [
     { kind: "public_deploy", decision: "D2" },
     { kind: "ad_spend", decision: "D3" },
     { kind: "external_quote", decision: "D4" },
-    { kind: "social_post", decision: "D6" },
+    ...SOCIAL_CHANNELS.map((c) => ({ kind: c.actionKind as ExternalActionKind, decision: c.decisionId as DecisionId })),
   ];
   for (const item of approved) {
     if (!isApproved(input.decisions, item.decision)) continue;
@@ -54,9 +55,9 @@ function failedApprovedExternal(input: PlannerInput): ExternalExecution | null {
 }
 
 function ceoHelpForExternal(reason: string): string {
-  // 特定凭据/计费问题放前面：缺令牌的报错文案里也含「Cloudflare Worker secret」字样，先匹配通用分支会给出错误指引。
-  if (/缺少 X_ACCESS_TOKEN/.test(reason)) {
-    return "请在 Cloudflare dashboard 为 virtual-software-company 配置 secret X_ACCESS_TOKEN。令牌在 https://developer.x.com 申请，需要 tweet.write。配好后告诉 Main 是否重试。";
+  // 特定凭据/计费问题放前面：缺凭据的报错文案里也含「Cloudflare Worker secret」字样，先匹配通用分支会给出错误指引。
+  for (const channel of SOCIAL_CHANNELS) {
+    if (channel.missingReasonPattern.test(reason)) return channel.configHelp;
   }
   if (/额度不足/.test(reason)) {
     return "请按失败原因里的地址充值 X API credits，然后告诉 Main 是否重试。";
@@ -135,7 +136,7 @@ export function planNext(input: PlannerInput): Plan {
     input.stage,
     input.present,
     input.decisions,
-    pendingContext(input.engineering, input.testVerdict, Boolean(input.tweetDraft?.text)),
+    pendingContext(input.engineering, input.testVerdict, input.socialChannels ?? undefined),
   );
   const eng = input.engineering;
   const retries = eng.retries ?? 0;
@@ -222,8 +223,16 @@ export function planNext(input: PlannerInput): Plan {
     return { kind: "track", workerId: "ops", activity: "生产问题已修好，运维正在把修复后的版本重新公开部署" };
   }
 
-  if (input.testVerdict === "通过" && input.present.has("social-drafts") && !input.tweetDraft?.text) {
-    return { kind: "track", workerId: "marketing", activity: "测试已通过，市场与社交媒体运营正在生成推特发帖草稿" };
+  const missingDrafts = SOCIAL_CHANNELS.filter((c) => {
+    const state = input.socialChannels?.[c.id];
+    return state?.enabled && !state?.draftReady;
+  });
+  if (input.testVerdict === "通过" && input.present.has("social-drafts") && missingDrafts.length) {
+    return {
+      kind: "track",
+      workerId: "marketing",
+      activity: `测试已通过，市场与社交媒体运营正在生成${missingDrafts.map((c) => c.name).join("和")}发帖草稿`,
+    };
   }
 
   if (isApproved(input.decisions, "D2") && input.testVerdict === "通过" && !input.engineering.publicUrl) {
@@ -269,7 +278,7 @@ export function describeHarness(
     input.stage,
     input.present,
     input.decisions,
-    pendingContext(input.engineering, input.testVerdict, Boolean(input.tweetDraft?.text)),
+    pendingContext(input.engineering, input.testVerdict, input.socialChannels ?? undefined),
   );
   const workingId = project.job === "running" ? project.currentWorker : null;
 

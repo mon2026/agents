@@ -18,11 +18,14 @@ import {
 } from "../domain/gates";
 import { banner, renderDecisions, renderExecutions, renderReadme, renderStatus, shanghaiDate } from "../domain/render";
 import {
-  EMPTY_ENGINEERING,
-  EXTERNAL_ACTION_TITLES,
+  DECISION_OUTCOMES,
   DECISION_TITLES,
+  EMPTY_ENGINEERING,
+  externalActionTitle,
+  isExternalActionKind,
   type AuditEntry,
   type Decision,
+  type DecisionId,
   type EngineeringState,
   type ExternalActionKind,
   type Handoff,
@@ -61,7 +64,6 @@ import {
   EMPTY_EXECUTION,
   executeAdSpend,
   executeExternalQuote,
-  executeTweet,
   isWorkflowWriteDenied,
   pollPublicDeploy,
   startPublicDeploy,
@@ -69,7 +71,14 @@ import {
 } from "../external";
 import { generateHandoff } from "../llm";
 import { sendTelegramMessage } from "../external/telegram";
-import { EMPTY_SOCIAL, generateTweetDraft, type SocialState } from "../social";
+import {
+  SOCIAL_CHANNELS,
+  migrateSocialState,
+  selectSocialChannels,
+  socialChannelByActionKind,
+  socialChannelByDecision,
+  type SocialState,
+} from "../external/social-channels";
 import { NotionClient, notionEnabled } from "../notion";
 
 export type Result<T> = { ok: true; value: T } | { ok: false; status: number; error: string };
@@ -77,6 +86,14 @@ export type Result<T> = { ok: true; value: T } | { ok: false; status: number; er
 function fail(err: unknown): { ok: false; status: number; error: string } {
   if (err instanceof GateError || err instanceof ServiceError) return { ok: false, status: err.status, error: err.message };
   return { ok: false, status: 500, error: err instanceof Error ? err.message : String(err) };
+}
+
+/** 对外动作由哪个岗位执行；社媒发帖（任意渠道）都归市场与社交媒体运营。 */
+function workerRoleForAction(kind: ExternalActionKind): RoleId {
+  if (kind === "public_deploy") return "ops";
+  if (kind === "ad_spend") return "growth";
+  if (kind === "external_quote") return "sales";
+  return "marketing";
 }
 
 type HandoffRow = {
@@ -119,10 +136,24 @@ export interface ProjectSnapshot {
   decisions: Decision[];
   audit: AuditEntry[];
   pending: string[];
-  externalActions: Record<ExternalActionKind, ExternalActionCheck>;
+  externalActions: Record<string, ExternalActionCheck>;
   engineering: EngineeringState;
-  executions: Record<ExternalActionKind, ExternalExecution>;
+  executions: Record<string, ExternalExecution>;
   social: SocialState;
+  /** 各社媒渠道的开启与配置状态。 */
+  socialChannels: {
+    id: string;
+    name: string;
+    decisionId: string;
+    decisionTitle: string;
+    actionKind: string;
+    actionTitle: string;
+    enabled: boolean;
+    configured: boolean;
+    draftReady: boolean;
+  }[];
+  /** 决定目录（含渠道门禁），控制台渲染拍板卡用。 */
+  decisionCatalog: Record<string, { title: string; outcomes: readonly string[] }>;
   workspace: Record<string, string>;
   harness: HarnessView;
   ceoReport: CeoReport;
@@ -146,6 +177,7 @@ const EMPTY: ProjectState = {
   testVerdict: "未测试",
   notionPageId: null,
   telegramPendingKey: null,
+  socialChannels: null,
 };
 
 /**
@@ -219,15 +251,20 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
     return row[0]?.value ? { ...EMPTY_ENGINEERING, ...(JSON.parse(row[0].value) as Partial<EngineeringState>) } : { ...EMPTY_ENGINEERING };
   }
 
-  private executions(): Record<ExternalActionKind, ExternalExecution> {
-    const empty = {
+  private executions(): Record<string, ExternalExecution> {
+    const empty: Record<string, ExternalExecution> = {
       public_deploy: EMPTY_EXECUTION("public_deploy"),
       ad_spend: EMPTY_EXECUTION("ad_spend"),
       external_quote: EMPTY_EXECUTION("external_quote"),
-      social_post: EMPTY_EXECUTION("social_post"),
+      ...Object.fromEntries(SOCIAL_CHANNELS.map((c) => [c.actionKind, EMPTY_EXECUTION(c.actionKind)])),
     };
     const row = this.sql<{ value: string | null }>`SELECT value FROM meta WHERE key = ${EXTERNAL_KEY}`;
-    return row[0]?.value ? { ...empty, ...(JSON.parse(row[0].value) as Partial<typeof empty>) } : empty;
+    if (!row[0]?.value) return empty;
+    const stored = JSON.parse(row[0].value) as Record<string, ExternalExecution>;
+    // 兼容旧数据：推特发帖原来存成 social_post，迁移成 social_post:x。
+    if (stored.social_post && !stored["social_post:x"]) stored["social_post:x"] = { ...stored.social_post, kind: "social_post:x" };
+    delete stored.social_post;
+    return { ...empty, ...stored };
   }
 
   private saveExecution(kind: ExternalActionKind, patch: Partial<ExternalExecution>): ExternalExecution {
@@ -258,13 +295,13 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
       testVerdict: this.state.testVerdict,
       forceKeys: forceKeys ?? null,
       executions: this.executions(),
-      tweetDraft: this.social().tweetDraft,
+      socialChannels: this.socialChannelStates(),
     };
   }
 
   private social(): SocialState {
     const row = this.sql<{ value: string | null }>`SELECT value FROM meta WHERE key = ${SOCIAL_KEY}`;
-    return row[0]?.value ? { ...EMPTY_SOCIAL, ...(JSON.parse(row[0].value) as Partial<SocialState>) } : { ...EMPTY_SOCIAL };
+    return row[0]?.value ? migrateSocialState(JSON.parse(row[0].value)) : { drafts: {}, approved: {} };
   }
 
   private saveSocial(patch: Partial<SocialState>): SocialState {
@@ -274,24 +311,47 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
     return next;
   }
 
-  private pendingCtx() {
-    return pendingContext(this.engineering(), this.state.testVerdict, Boolean(this.social().tweetDraft?.text));
+  /** 项目开启的社媒渠道；null（还没建议过）按全部开启处理。 */
+  private enabledChannelIds(): string[] {
+    return this.state.socialChannels ?? SOCIAL_CHANNELS.map((c) => c.id);
   }
 
-  /** 测试通过后由市场与社交媒体运营生成一条待批准推特草稿。未批准不会发帖。 */
-  private async ensureTweetDraft(): Promise<void> {
+  private socialChannelStates(): Record<string, { enabled: boolean; draftReady: boolean }> {
+    const social = this.social();
+    const enabled = new Set(this.enabledChannelIds());
+    return Object.fromEntries(
+      SOCIAL_CHANNELS.map((c) => [c.id, { enabled: enabled.has(c.id), draftReady: c.draftReady(social.drafts[c.id]) }]),
+    );
+  }
+
+  private pendingCtx() {
+    return pendingContext(this.engineering(), this.state.testVerdict, this.socialChannelStates());
+  }
+
+  /** 测试通过后，对项目已开启的渠道逐个生成待批准草稿。未开启的渠道不生成，也就不会推待批。 */
+  private async ensureSocialDrafts(): Promise<void> {
     if (this.state.testVerdict !== "通过") return;
     if (!this.present().has("social-drafts")) return;
-    if (this.social().tweetDraft?.text) return;
-    const drafts = this.handoffs().find((h) => h.key === "social-drafts")?.content ?? "";
-    const draft = await generateTweetDraft(this.env, {
-      name: this.state.name,
-      idea: this.state.idea,
-      publicUrl: this.engineering().publicUrl,
-      socialDrafts: drafts,
-    });
-    this.saveSocial({ tweetDraft: draft });
-    this.log("marketing", "交出推特发帖草稿", `生成方式：${draft.source}${draft.model ? `（${draft.model}）` : ""}`);
+    const social = this.social();
+    const enabled = new Set(this.enabledChannelIds());
+    const draftsHandoff = this.handoffs().find((h) => h.key === "social-drafts")?.content ?? "";
+    for (const channel of SOCIAL_CHANNELS) {
+      if (!enabled.has(channel.id)) continue;
+      if (channel.draftReady(social.drafts[channel.id])) continue;
+      const draft = await channel.generateDraft(this.env, {
+        name: this.state.name,
+        idea: this.state.idea,
+        publicUrl: this.engineering().publicUrl,
+        socialDrafts: draftsHandoff,
+      });
+      social.drafts[channel.id] = draft;
+      this.saveSocial({ drafts: { ...social.drafts } });
+      this.log(
+        "marketing",
+        `交出${channel.name}发帖草稿`,
+        `${"subreddit" in draft ? `版面 r/${draft.subreddit}；` : ""}生成方式：${draft.source}${draft.model ? `（${draft.model}）` : ""}`,
+      );
+    }
   }
 
   private messages(): ChatMessage[] {
@@ -452,7 +512,7 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
     const decisions = this.decisions();
     const present = this.present();
     const handoffs = this.handoffs();
-    const kinds: ExternalActionKind[] = ["public_deploy", "ad_spend", "external_quote", "social_post"];
+    const kinds: ExternalActionKind[] = ["public_deploy", "ad_spend", "external_quote", ...SOCIAL_CHANNELS.map((c) => c.actionKind)];
     const engineering = this.engineering();
     const executions = this.executions();
     const social = this.social();
@@ -467,8 +527,11 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
       "decisions/external-executions.md": renderExecutions(project, Object.values(executions)),
     };
     for (const h of handoffs) workspace[h.path] = h.content;
-    if (social.tweetDraft?.text) {
-      workspace["handoffs/tweet-draft.md"] = `# 推特发帖草稿\n\n- 状态：${social.approvedText ? "CEO 已批准，按批准时正文发布" : "草稿，未批准不得发布"}\n- 生成方式：${social.tweetDraft.source}${social.tweetDraft.model ? `（${social.tweetDraft.model}）` : ""}\n\n${social.tweetDraft.text}\n`;
+    for (const channel of SOCIAL_CHANNELS) {
+      const draft = social.drafts[channel.id];
+      if (channel.draftReady(draft)) {
+        workspace[`handoffs/social-draft-${channel.id}.md`] = channel.renderDraftMarkdown(draft, Boolean(social.approved[channel.id]));
+      }
     }
     return {
       ok: true,
@@ -484,6 +547,25 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
         engineering,
         executions,
         social,
+        /** 各社媒渠道的开启与配置状态，控制台渲染渠道卡片用。 */
+        socialChannels: SOCIAL_CHANNELS.map((c) => ({
+          id: c.id,
+          name: c.name,
+          decisionId: c.decisionId,
+          decisionTitle: c.decisionTitle,
+          actionKind: c.actionKind,
+          actionTitle: c.actionTitle,
+          enabled: this.enabledChannelIds().includes(c.id),
+          configured: c.credentialsMissing(this.env).length === 0,
+          draftReady: c.draftReady(social.drafts[c.id]),
+        })),
+        /** 决定目录（含渠道门禁），控制台渲染拍板卡用，不写死渠道名单。 */
+        decisionCatalog: Object.fromEntries(
+          (Object.keys(DECISION_OUTCOMES) as DecisionId[]).map((id) => [
+            id,
+            { title: DECISION_TITLES[id], outcomes: DECISION_OUTCOMES[id] },
+          ]),
+        ),
         workspace,
         harness: describeHarness(project, input),
         ceoReport: reportToCeo(project, input),
@@ -613,7 +695,7 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
             continue;
           }
           if (plan.workerId === "marketing") {
-            await this.ensureTweetDraft();
+            await this.ensureSocialDrafts();
             continue;
           }
         }
@@ -686,7 +768,19 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
         ceoNotes: decisions.map((d) => `${d.id} ${d.outcome}：${d.note}`),
         previous,
       });
-      const content = banner(this.state, { role: def.role, source: gen.source, model: gen.model }) + gen.content;
+      let content = banner(this.state, { role: def.role, source: gen.source, model: gen.model }) + gen.content;
+      // 市场与社交媒体计划写好后，由市场运营根据项目特点建议开启哪些社媒发帖渠道，
+      // 写进交接物并作为项目默认；CEO 之后可在控制台调整。
+      if (def.key === "marketing-plan" && this.state.socialChannels === null) {
+        const selection = await selectSocialChannels(this.env, {
+          name: this.state.name,
+          idea: this.state.idea,
+          marketingPlan: gen.content,
+        });
+        content += `\n\n## 社媒发帖渠道建议\n\n- 建议开启：${selection.channels.join("、")}\n- 理由：${selection.reason}\n- CEO 可在控制台调整每个渠道的开启状态。\n`;
+        this.patch({ socialChannels: selection.channels });
+        this.log("marketing", "建议开启社媒发帖渠道", `${selection.channels.join("、")}；${selection.reason}`);
+      }
       const now = new Date().toISOString();
       const old = all.get(def.key);
       this.sql`INSERT INTO handoffs (key, role, title, path, content, source, model, updated_at, notion_page_id)
@@ -700,6 +794,29 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
       const msg = err instanceof Error ? err.message : String(err);
       this.finishInvocation(seq, "failed", null, msg);
       throw err;
+    }
+  }
+
+  /** CEO 在控制台调整本项目的社媒发帖渠道。 */
+  async setSocialChannels(input: { channels: string[] }): Promise<Result<ProjectState>> {
+    try {
+      const valid = new Set(SOCIAL_CHANNELS.map((c) => c.id));
+      const unknown = input.channels.filter((c) => !valid.has(c));
+      if (unknown.length) throw new GateError(`未知的社媒渠道：${unknown.join("、")}`, 400);
+      const channels = SOCIAL_CHANNELS.map((c) => c.id).filter((id) => input.channels.includes(id));
+      const removed = (this.state.socialChannels ?? []).filter((id) => !channels.includes(id));
+      const added = channels.filter((id) => !(this.state.socialChannels ?? []).includes(id));
+      this.patch({ socialChannels: channels });
+      this.log(
+        "ceo",
+        "调整社媒发帖渠道",
+        `开启：${channels.length ? channels.join("、") : "无"}${removed.length ? `；关闭：${removed.join("、")}` : ""}${added.length ? `；新开：${added.join("、")}` : ""}`,
+      );
+      if (added.length) await this.ensureSocialDrafts();
+      await this.queue("notifyTelegramPending", {});
+      return { ok: true, value: this.state };
+    } catch (err) {
+      return fail(err);
     }
   }
 
@@ -747,8 +864,9 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
     try {
       if (this.state.job === "running") throw new GateError("岗位还在工作，请等本轮交接物完成后再决定", 409);
       validateDecision(this.state, this.present(), input);
-      if (input.id === "D6" && input.outcome === "批准" && !this.social().tweetDraft?.text) {
-        throw new GateError("还没有推特发帖草稿，不能批准发帖", 409);
+      const channel = socialChannelByDecision(input.id);
+      if (channel && input.outcome === "批准" && !channel.draftReady(this.social().drafts[channel.id])) {
+        throw new GateError(`还没有${channel.name}发帖草稿，不能批准发帖`, 409);
       }
       const decision: Decision = {
         id: input.id,
@@ -776,10 +894,14 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
         if (pending.length) this.log("main", "停下来等 CEO 批准", pending.join("、"));
         else this.log("main", "已记录 CEO 决定", `${decision.id} ${decision.outcome}`);
       }
-      if ((input.id === "D2" || input.id === "D3" || input.id === "D4" || input.id === "D6") && input.outcome === "批准") {
-        if (input.id === "D6") this.saveSocial({ approvedText: this.social().tweetDraft?.text ?? null });
-        const kind =
-          input.id === "D2" ? "public_deploy" : input.id === "D3" ? "ad_spend" : input.id === "D4" ? "external_quote" : "social_post";
+      if ((input.id === "D2" || input.id === "D3" || input.id === "D4" || channel) && input.outcome === "批准") {
+        if (channel) {
+          // 冻结批准时的草稿；发帖只使用这份，避免批准后草稿被改掉。
+          const draft = this.social().drafts[channel.id];
+          if (draft) this.saveSocial({ approved: { ...this.social().approved, [channel.id]: draft } });
+        }
+        const kind: ExternalActionKind =
+          input.id === "D2" ? "public_deploy" : input.id === "D3" ? "ad_spend" : input.id === "D4" ? "external_quote" : channel!.actionKind;
         await this.queue("runExternalAction", { kind, note: decision.note, recipient: "", amount: "" });
       }
       if (notionEnabled(this.env)) await this.queue("syncDecisionsToNotion", {});
@@ -817,12 +939,12 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
     amount?: string;
   }): Promise<Result<{ check: ExternalActionCheck; executed: boolean; message: string; execution: ExternalExecution }>> {
     const check = checkExternalAction(this.state, this.decisions(), input.kind);
-    const title = EXTERNAL_ACTION_TITLES[input.kind] ?? input.kind;
+    const title = externalActionTitle(input.kind);
     if (!check.allowed) {
       this.log("main", `拒绝对外动作：${title}`, check.reason);
       return { ok: false, status: 403, error: check.reason };
     }
-    const role = input.kind === "public_deploy" ? "ops" : input.kind === "ad_spend" ? "growth" : input.kind === "social_post" ? "marketing" : "sales";
+    const role = workerRoleForAction(input.kind);
     const workerDecision = await decideWorker(
       this.env,
       workerById(role),
@@ -842,14 +964,14 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
     const check = checkExternalAction(this.state, this.decisions(), payload.kind);
     if (!check.allowed) {
       this.saveExecution(payload.kind, { status: "failed", executed: false, message: check.reason, url: null });
-      this.log("main", `拒绝对外动作：${EXTERNAL_ACTION_TITLES[payload.kind]}`, check.reason);
+      this.log("main", `拒绝对外动作：${externalActionTitle(payload.kind)}`, check.reason);
       return;
     }
-    const role = payload.kind === "public_deploy" ? "ops" : payload.kind === "ad_spend" ? "growth" : payload.kind === "social_post" ? "marketing" : "sales";
+    const role = workerRoleForAction(payload.kind);
     const workerDecision = await decideWorker(
       this.env,
       workerById(role),
-      EXTERNAL_ACTION_TITLES[payload.kind],
+      externalActionTitle(payload.kind),
       `门禁已由代码判定允许。CEO 原文：${payload.note ?? ""}。模型不能改变这个判定。`,
     );
     this.log(role, "执行前决策", `${workerDecision.source}｜${workerDecision.decision.slice(0, 300)}`);
@@ -907,11 +1029,11 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
   }
 
   private failedApprovedExecution(): ExternalExecution | null {
-    const checks: { kind: ExternalActionKind; decision: "D2" | "D3" | "D4" | "D6" }[] = [
+    const checks: { kind: ExternalActionKind; decision: DecisionId }[] = [
       { kind: "public_deploy", decision: "D2" },
       { kind: "ad_spend", decision: "D3" },
       { kind: "external_quote", decision: "D4" },
-      { kind: "social_post", decision: "D6" },
+      ...SOCIAL_CHANNELS.map((c) => ({ kind: c.actionKind as ExternalActionKind, decision: c.decisionId as DecisionId })),
     ];
     const latest = new Map(this.decisions().map((d) => [d.id, d]));
     for (const item of checks) {
@@ -925,7 +1047,7 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
   private recordExternalFailure(kind: ExternalActionKind, message: string): ExternalExecution {
     const current = this.executions()[kind];
     const retries = (current.retries ?? 0) + 1;
-    const action = EXTERNAL_ACTION_TITLES[kind];
+    const action = externalActionTitle(kind);
     const lastError = `${action}失败：${message}`;
     this.patch({ lastError });
     return this.saveExecution(kind, {
@@ -943,7 +1065,7 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
     kind: ExternalActionKind,
     input: { note?: string; recipient?: string; amount?: string },
   ): Promise<ExternalExecution> {
-    const title = EXTERNAL_ACTION_TITLES[kind];
+    const title = externalActionTitle(kind);
     this.saveExecution(kind, { status: "running", executed: false, message: `正在执行「${title}」`, url: null });
     try {
       if (kind === "public_deploy") {
@@ -998,9 +1120,12 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
         this.log("growth", "已执行投放", result.message);
         return execution;
       }
-      if (kind === "social_post") {
-        const text = this.social().approvedText || this.social().tweetDraft?.text || "";
-        const result = await executeTweet({ env: this.env, text });
+      const socialChannel = socialChannelByActionKind(kind);
+      if (socialChannel) {
+        const social = this.social();
+        const draft = social.approved[socialChannel.id] ?? social.drafts[socialChannel.id];
+        if (!socialChannel.draftReady(draft)) throw new ServiceError(`没有可发布的${socialChannel.name}草稿`, 409);
+        const result = await socialChannel.execute(this.env, draft);
         const execution = this.saveExecution(kind, {
           status: "succeeded",
           executed: true,
@@ -1009,7 +1134,7 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
           lastError: null,
           action: title,
         });
-        this.log("marketing", "已发布推特", result.message);
+        this.log("marketing", `已发布${socialChannel.name}帖子`, result.message);
         return execution;
       }
       const latest = this.decisions().filter((d) => d.id === "D4").at(-1);
@@ -1033,8 +1158,7 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
       return execution;
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
-      const actor = kind === "public_deploy" ? "ops" : kind === "ad_spend" ? "growth" : kind === "social_post" ? "marketing" : "sales";
-      this.log(actor, `${title}失败`, message);
+      this.log(workerRoleForAction(kind), `${title}失败`, message);
       return this.recordExternalFailure(kind, message);
     }
   }
@@ -1199,7 +1323,7 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
     }
     const current = this.engineering();
     if (current.status === "test-passed") {
-      await this.ensureTweetDraft();
+      await this.ensureSocialDrafts();
       await this.queue("notifyTelegramPending", {});
       return { ok: true, value: this.engineering() };
     }
@@ -1379,7 +1503,7 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
     this.log("qa", `测试结论：${input.verdict}`, `${note}｜决策（${workerDecision.source}）：${workerDecision.decision.slice(0, 300)}`);
     if (input.verdict === "通过") {
       const saved = this.saveEngineering({ status: "test-passed", reason: null, testNote: note });
-      await this.ensureTweetDraft();
+      await this.ensureSocialDrafts();
       if (saved.productionIssue && isApproved(this.decisions(), "D2")) {
         this.log("ops", "生产问题修复后重新公开部署", saved.productionIssue.slice(0, 300));
         await this.queue("runExternalAction", { kind: "public_deploy", note: "生产问题修复后重新公开部署", recipient: "", amount: "" });

@@ -213,6 +213,17 @@ export async function mockServices(request: Request): Promise<Response> {
     return json({ ok: true, result: {} });
   }
 
+  if (url.host === "www.reddit.com" && url.pathname === "/api/v1/access_token") {
+    return json({ access_token: "reddit-access-token" });
+  }
+  if (url.host === "oauth.reddit.com" && url.pathname === "/api/submit") {
+    const params = new URLSearchParams(String(body));
+    if (params.get("sr") === "ban-subreddit") {
+      return json({ json: { errors: [["BAD_SR", "That subreddit doesn't exist"]] } }, 400);
+    }
+    return json({ json: { data: { id: "t3_reddit1", url: `https://www.reddit.com/r/${params.get("sr")}/comments/t3_reddit1` } } });
+  }
+
   if (url.host === "api.cloudflare.com") {
     if (url.pathname.endsWith("/workers/subdomain")) return json({ success: true, result: { subdomain: "moncici" } });
     if (url.pathname.endsWith("/assets-upload-session") && request.method === "POST") {

@@ -189,7 +189,7 @@ describe("对外动作门禁", () => {
   const ext = { stage: "ceo-external" as const, testVerdict: "未测试" as const };
 
   it("未批准一律拒绝", () => {
-    for (const kind of ["public_deploy", "ad_spend", "external_quote", "social_post"] as const) {
+    for (const kind of ["public_deploy", "ad_spend", "external_quote", "social_post:x", "social_post:reddit"] as const) {
       expect(checkExternalAction(ext, [d("D1", "做")], kind).allowed).toBe(false);
     }
   });
@@ -212,10 +212,16 @@ describe("对外动作门禁", () => {
     expect(checkExternalAction({ ...ext, testVerdict: "通过" }, [d("D2", "批准")], "public_deploy").allowed).toBe(true);
   });
 
-  it("推特发帖要 D6 批准且测试通过", () => {
-    expect(checkExternalAction({ ...ext, testVerdict: "通过" }, [d("D1", "做")], "social_post").allowed).toBe(false);
-    expect(checkExternalAction(ext, [d("D6", "批准")], "social_post").allowed).toBe(false);
-    expect(checkExternalAction({ ...ext, testVerdict: "通过" }, [d("D6", "批准")], "social_post").allowed).toBe(true);
+  it("社媒发帖逐渠道门禁：要对应渠道批准且测试通过；未开启的渠道拒绝", () => {
+    expect(checkExternalAction({ ...ext, testVerdict: "通过" }, [d("D1", "做")], "social_post:x").allowed).toBe(false);
+    expect(checkExternalAction(ext, [d("D6", "批准")], "social_post:x").allowed).toBe(false);
+    expect(checkExternalAction({ ...ext, testVerdict: "通过" }, [d("D6", "批准")], "social_post:x").allowed).toBe(true);
+    // D6 只放行推特，不放行 Reddit
+    expect(checkExternalAction({ ...ext, testVerdict: "通过" }, [d("D6", "批准")], "social_post:reddit").allowed).toBe(false);
+    expect(checkExternalAction({ ...ext, testVerdict: "通过" }, [d("D7", "批准")], "social_post:reddit").allowed).toBe(true);
+    // 项目关闭了渠道后即使批准过也拒绝
+    expect(checkExternalAction({ ...ext, testVerdict: "通过", socialChannels: ["x"] }, [d("D7", "批准")], "social_post:reddit").allowed).toBe(false);
+    expect(checkExternalAction({ ...ext, testVerdict: "通过", socialChannels: ["x"] }, [d("D6", "批准")], "social_post:x").allowed).toBe(true);
   });
 
   it("撤回批准后重新拒绝", () => {

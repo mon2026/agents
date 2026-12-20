@@ -6,12 +6,13 @@ export { isWorkflowWriteDenied } from "./direct-deploy";
 export { executeAdSpend } from "./ads";
 export { executeExternalQuote } from "./quote";
 export { executeTweet } from "./twitter";
+export { executeRedditPost } from "./reddit";
 export { PUBLIC_DEPLOY_WORKFLOW } from "./workflow";
 
 export type ExternalExecStatus = "idle" | "running" | "succeeded" | "failed";
 
 export interface ExternalExecution {
-  kind: "public_deploy" | "ad_spend" | "external_quote" | "social_post";
+  kind: "public_deploy" | "ad_spend" | "external_quote" | `social_post:${string}`;
   status: ExternalExecStatus;
   executed: boolean;
   message: string;

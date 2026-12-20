@@ -23,6 +23,11 @@ export interface ExternalEnv {
     TELEGRAM_CHAT_ID?: string;
     /** Telegram webhook 的 secret_token；不填时复用 CEO_TOKEN。 */
     TELEGRAM_WEBHOOK_SECRET?: string;
+    /** Reddit OAuth2 script 应用凭据。D7 批准后发帖使用。 */
+    REDDIT_CLIENT_ID?: string;
+    REDDIT_CLIENT_SECRET?: string;
+    REDDIT_USERNAME?: string;
+    REDDIT_PASSWORD?: string;
 }
 
 export const COMPANY_WORKER_NAME = "virtual-software-company";
@@ -78,12 +83,19 @@ export function telegramMissing(env: ExternalEnv): string[] {
   return missing;
 }
 
+export function redditMissing(env: ExternalEnv): string[] {
+  const missing: string[] = [];
+  if (!env.REDDIT_CLIENT_ID || !env.REDDIT_CLIENT_SECRET || !env.REDDIT_USERNAME || !env.REDDIT_PASSWORD) {
+    missing.push("REDDIT_CLIENT_ID、REDDIT_CLIENT_SECRET、REDDIT_USERNAME、REDDIT_PASSWORD（Reddit OAuth2 script 应用凭据；在 reddit.com/prefs/apps 创建后写入 Cloudflare Worker secret）");
+  }
+  return missing;
+}
+
 export function channelStatus(env: ExternalEnv) {
   return {
     cloudflareDeployConfigured: deployMissing(env).length === 0,
     adsConfigured: adsMissing(env).length === 0,
     quoteConfigured: quoteMissing(env).length === 0,
-    twitterConfigured: twitterMissing(env).length === 0,
     telegramConfigured: telegramMissing(env).length === 0,
   };
 }
