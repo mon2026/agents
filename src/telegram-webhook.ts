@@ -228,25 +228,36 @@ async function handleCallback(query: TelegramCallbackQuery, env: Env): Promise<v
   if (!ceoUser) return void (await answer("还没有绑定 CEO：请先在本群发 /bind"));
   if (fromId !== ceoUser) return void (await answer("只有绑定的 CEO 能一键批准"));
 
-  const m = /^approve:([a-z0-9-]+):(D\d+)$/.exec(data);
+  const m = /^(approve|reject):([a-z0-9-]+):(D\d+)$/.exec(data);
   if (!m) return void (await answer("未知的按钮"));
-  const [, slug, idStr] = m;
+  const [, action, slug, idStr] = m;
   const id = idStr as DecisionId;
   if (!(await hq.has(slug))) return void (await answer(`项目 ${slug} 不存在`));
 
-  // 和 console 一键批准完全相同的 decide 路径：门禁校验、审计、批准后才排队执行对外动作。
-  const outcome = id === "D1" ? "做" : id === "D5" ? "继续" : "批准";
+  // 和 console 完全相同的 decide 路径：门禁校验、审计、批准后才排队执行对外动作。
+  const outcome =
+    action === "reject"
+      ? id === "D1"
+        ? "不做"
+        : id === "D5"
+          ? "停止"
+          : "不批准"
+      : id === "D1"
+        ? "做"
+        : id === "D5"
+          ? "继续"
+          : "批准";
   const r = await (await getAgentByName(env.ProjectAgent, slug)).decide({
     id,
     outcome,
-    note: "Telegram 一键批准",
+    note: action === "reject" ? "Telegram 一键拒绝" : "Telegram 一键批准",
     recordedBy: "ceo-telegram",
   });
-  if (!r.ok) return void (await answer(`${id} 没能批准：${r.error}`));
-  await answer(`已批准 ${id}`);
+  if (!r.ok) return void (await answer(`${id} 没能${action === "reject" ? "拒绝" : "批准"}：${r.error}`));
+  await answer(`已${action === "reject" ? "拒绝" : "批准"} ${id}`);
   await sendTelegramMessage({
     env,
     chatId,
-    text: `已记录 ${id} ${DECISION_TITLES[id]}：${outcome}（项目 ${slug}，Telegram 一键批准）。`,
+    text: `已记录 ${id} ${DECISION_TITLES[id]}：${outcome}（项目 ${slug}，Telegram 一键${action === "reject" ? "拒绝" : "批准"}）。`,
   });
 }

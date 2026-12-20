@@ -72,12 +72,12 @@ async function callTelegram<T>(
   return body.result as T;
 }
 
-/** 给绑定群发消息；buttons 非空时附内联键盘（一键批准用）。 */
+/** 给绑定群发消息；buttons 非空时附内联键盘（每行一组批准/拒绝按钮）。 */
 export async function sendTelegramMessage(input: {
   env: ExternalEnv;
   chatId: string;
   text: string;
-  buttons?: TelegramKeyboardButton[];
+  buttons?: TelegramKeyboardButton[][];
   fetcher?: typeof fetch;
 }): Promise<{ messageId: number }> {
   if (telegramMissing(input.env).length) throw configError("Telegram 通知", input.env);
@@ -88,7 +88,7 @@ export async function sendTelegramMessage(input: {
       chat_id: input.chatId,
       text: input.text,
       ...(input.buttons?.length
-        ? { reply_markup: { inline_keyboard: [input.buttons.map((b) => ({ text: b.text, callback_data: b.data }))] } }
+        ? { reply_markup: { inline_keyboard: input.buttons.map((row) => row.map((b) => ({ text: b.text, callback_data: b.data }))) } }
         : {}),
     },
     input.fetcher ?? fetch,
