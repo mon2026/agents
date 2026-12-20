@@ -269,7 +269,7 @@ export async function composeMainReply(
           `Planner 最新判断：下一步 ${reasoning.nextAction}。原因：${reasoning.why}`,
           recent ? `最近对话：\n${recent}` : "",
           ceoText?.trim() ? `CEO 刚才说：${ceoText.trim()}` : "请向 CEO 做一次当前进展说明。",
-          "请直接回答 CEO。说明进展、待批准事项和下一步。不要假装门禁已经通过。",
+          "请直接回答 CEO。说明进展、待批准事项和下一步。同一错误原因只说一次，不要重复同一段错误信息或链接。不要假装门禁已经通过。",
         ]
           .filter(Boolean)
           .join("\n"),

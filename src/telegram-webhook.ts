@@ -1,5 +1,7 @@
 import { getAgentByName } from "agents";
 import { DECISION_TITLES, type DecisionId } from "./domain/types";
+import { makeSlug, SLUG_RE } from "./domain/slug";
+import { classifyCeoMessage } from "./harness/intent";
 import {
   answerTelegramCallbackQuery,
   sendTelegramMessage,
@@ -74,26 +76,74 @@ async function handleMessage(message: TelegramMessage, env: Env): Promise<void> 
   const m = /^@([a-z0-9-]+)\s+([\s\S]+)$/.exec(text);
   const hq = await getAgentByName(env.CompanyAgent, "hq");
   const projects = await hq.list();
-  let slug = m?.[1];
-  const body = (m ? m[2] : text).trim();
-  if (!slug) {
-    const latest = [...projects].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0];
-    if (!latest) {
-      await sendTelegramMessage({ env, chatId, text: "还没有项目。请先在 CEO 控制台提交想法。" });
-      return;
-    }
-    slug = latest.slug;
-  }
-  if (!projects.some((p) => p.slug === slug)) {
-    await sendTelegramMessage({ env, chatId, text: `没有项目 ${slug}。` });
+  const say = (t: string) => sendTelegramMessage({ env, chatId, text: t.slice(0, 3800) });
+
+  if (m) {
+    const slug = m[1];
+    const body = m[2].trim();
+    if (!projects.some((p) => p.slug === slug)) return void (await say(`没有项目 ${slug}。`));
+    const r = await (await getAgentByName(env.ProjectAgent, slug)).talkToMain(body);
+    await say(r.ok ? `【${slug}】Main：${r.value.reply}` : `【${slug}】Main 没能回复：${r.error}`);
     return;
   }
-  const r = await (await getAgentByName(env.ProjectAgent, slug)).talkToMain(body);
-  await sendTelegramMessage({
-    env,
-    chatId,
-    text: r.ok ? `【${slug}】Main：${r.value.reply}` : `【${slug}】Main 没能回复：${r.error}`,
-  });
+
+  const body = text;
+  // 意图识别：纯查进展 → 最近更新项目；新想法/调研 → 先匹配已有项目（相似则续接），没有则登记新项目。
+  const decision = await classifyCeoMessage(env, body, projects);
+  if (decision.intent.kind === "list-projects") {
+    const lines = projects.map((p) => `- ${p.slug}｜${p.name}｜阶段 ${p.stage}`);
+    await say(
+      projects.length
+        ? `当前 ${projects.length} 个项目：\n${lines.join("\n")}\n发「@项目slug 消息」可指定项目对话。`
+        : "还没有项目。直接把新想法发到群里，我会登记成新项目。",
+    );
+    return;
+  }
+  if (decision.intent.kind === "progress") {
+    const latest = [...projects].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0];
+    if (!latest) {
+      await say("还没有项目。直接把新想法发到群里，我会登记成新项目。");
+      return;
+    }
+    const r = await (await getAgentByName(env.ProjectAgent, latest.slug)).talkToMain(body);
+    await say(r.ok ? `【${latest.slug}】Main：${r.value.reply}` : `【${latest.slug}】Main 没能回复：${r.error}`);
+    return;
+  }
+
+  // 新想法/调研请求：先续接相似项目，没有才登记新项目。
+  const { topic, matchedSlug } = decision.intent;
+  if (matchedSlug && projects.some((p) => p.slug === matchedSlug)) {
+    const r = await (await getAgentByName(env.ProjectAgent, matchedSlug)).resumePipeline(body);
+    if (r.ok) {
+      const matched = projects.find((p) => p.slug === matchedSlug)!;
+      await say(
+        `【续接项目 ${matchedSlug}】这条消息和已有项目「${matched.name}」是同一件事（${decision.reason}），已继续推进它。\n${r.value.reply}`,
+      );
+      return;
+    }
+    await say(`【续接项目 ${matchedSlug}】没能继续推进：${r.error}`);
+    return;
+  }
+
+  const name = (topic || body).slice(0, 80);
+  const idea = body.slice(0, 4000);
+  let slug = makeSlug(undefined, name);
+  if (!SLUG_RE.test(slug) || slug.length > 40) slug = makeSlug(undefined, "");
+  const now = new Date().toISOString();
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (await hq.reserve(slug, name, idea, now)) break;
+    slug = makeSlug(undefined, "");
+  }
+  const stub = await getAgentByName(env.ProjectAgent, slug);
+  const r = await stub.init({ slug, name, idea });
+  if (!r.ok) {
+    await hq.release(slug);
+    await say(`登记新项目失败：${r.error}`);
+    return;
+  }
+  await say(
+    `【新项目 ${slug}】没有和「${name}」相似的已有项目，已登记为新项目并进入调研流程（${decision.reason}）。\n接下来：产品经理写想法卡和竞品调研，可行性备忘录完成后会推送 D1 待批到这里；发「@${slug} 消息」可随时指定它对话。`,
+  );
 }
 
 /**

@@ -31,10 +31,12 @@ export function reportToCeo(project: ProjectState, input: PlannerInput): CeoRepo
   }
   const failedExternal = Object.values(input.executions ?? {}).find((item) => item?.status === "failed");
   if (failedExternal && plan.kind === "wait-ceo") {
+    const err = failedExternal.lastError || failedExternal.message;
+    const report = err && plan.report.includes(err) ? plan.report.split(err).join("（原因见上）") : plan.report;
     return {
       waitingForCeo: true,
       pending: plan.pending,
-      summary: `项目「${project.name}」${failedExternal.action || failedExternal.kind}失败：${failedExternal.lastError || failedExternal.message}。${plan.report}`,
+      summary: `项目「${project.name}」${failedExternal.action || failedExternal.kind}失败：${err}。${report}`,
     };
   }
   if (failedExternal) {
@@ -85,9 +87,17 @@ function pendingLine(pending: string[]): string {
   return `待你批准：${titles.join("、")}。请在下方「等待 CEO 拍板」点批准，对话不能代替门禁。`;
 }
 
-function nextLine(reasoning: PlannerReasoning): string {
-  const action = reasoning.nextAction.replace(/[。．.]+$/, "");
-  return `下一步：${action}。原因：${reasoning.why}`;
+function nextLine(reasoning: PlannerReasoning, reasonText: string | null): string {
+  // 原因已在「进展」里说过时，下一步和原因里再出现就折叠，避免同一条错误刷屏。
+  const collapse = (s: string) =>
+    reasonText && reasonText.length >= 16 && s.includes(reasonText)
+      ? s
+          .split(reasonText)
+          .join("（原因见上）")
+          .replace(/（原因见上）[。，、\s]*(（原因见上）)+/g, "（原因见上）")
+      : s;
+  const action = collapse(reasoning.nextAction).replace(/[。．.]+$/, "");
+  return `下一步：${action}。原因：${collapse(reasoning.why)}`;
 }
 
 /** Main 根据项目状态回复 CEO：进展、待批准事项、下一步。不派工，不代替门禁。 */
@@ -103,15 +113,19 @@ export function replyToCeo(
     job: project.job,
     jobLabel: project.jobLabel,
   });
+  const eng = input.engineering;
+  const reasonText = eng.reason || project.lastError || null;
   const lines = [
     ceoText?.trim() ? `收到：「${ceoText.trim()}」。` : `我是 Main，只和你沟通项目「${project.name}」。`,
     `进展：${report.summary}`,
     pendingLine(report.pending),
-    nextLine(reasoning),
+    nextLine(reasoning, reasonText && report.summary.includes(reasonText) ? reasonText : null),
   ];
-  const eng = input.engineering;
+  const shown = lines.join("\n");
   lines.push(
-    `研发：${eng.status}${eng.runStatus ? `，Cursor ${eng.runStatus}` : ""}${eng.reason ? `，${eng.reason}` : ""}。重试 ${eng.retries ?? 0} 次。${eng.prUrl ? `PR：${eng.prUrl}` : "尚无 PR。"}`,
+    `研发：${eng.status}${eng.runStatus ? `，Cursor ${eng.runStatus}` : ""}${
+      eng.reason && !shown.includes(eng.reason) ? `，${eng.reason}` : ""
+    }。重试 ${eng.retries ?? 0} 次。${eng.prUrl ? `PR：${eng.prUrl}` : "尚无 PR。"}`,
   );
   const executions = Object.values(input.executions ?? {}).filter(Boolean);
   if (executions.length) {
@@ -127,7 +141,8 @@ export function replyToCeo(
         .join("；")}`,
     );
   }
-  if (project.lastError) {
+  const shownAll = lines.join("\n");
+  if (project.lastError && !shownAll.includes(project.lastError) && !(reasonText && project.lastError.includes(reasonText) && shownAll.includes(reasonText))) {
     lines.push(`上次失败：${project.lastError}`);
   }
   lines.push("开发、上线、花钱、报价和各社媒渠道发帖仍须你在门禁表单里逐项明确批准；批准后才会真正执行。");

@@ -229,4 +229,6 @@ export interface ProjectSummary {
   stage: Stage;
   createdAt: string;
   updatedAt: string;
+  /** CEO 想法原文（用于 Telegram 群消息的相似项目匹配）。 */
+  idea?: string;
 }

@@ -11,17 +11,16 @@ import { socialChannelStatus } from "./external/social-channels";
 import { ServiceError } from "./engineering";
 import { notionEnabled } from "./notion";
 import { handleTelegramWebhook, telegramWebhookSecret } from "./telegram-webhook";
+import { makeSlug, SLUG_RE } from "./domain/slug";
 import { setTelegramWebhook } from "./external/telegram";
 import type { Result } from "./agents/project";
 
 export { CompanyAgent } from "./agents/company";
 export { ProjectAgent } from "./agents/project";
 
-const SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const MAX_IDEA = 4000;
 const MAX_NAME = 80;
 const MAX_NOTE = 2000;
-
 function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
     status,
@@ -52,19 +51,6 @@ async function isCeo(request: Request, env: Env): Promise<boolean> {
   const given = header.startsWith("Bearer ") ? header.slice(7) : "";
   const [a, b] = await Promise.all([sha256(given), sha256(expected)]);
   return crypto.subtle.timingSafeEqual(a, b);
-}
-
-export function makeSlug(raw: string | undefined, name: string): string {
-  if (raw?.trim()) return raw.trim();
-  const base = name
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 40)
-    .replace(/-+$/, "");
-  if (base.length >= 3) return base;
-  const rand = crypto.getRandomValues(new Uint8Array(3));
-  return `idea-${[...rand].map((b) => b.toString(16).padStart(2, "0")).join("")}`;
 }
 
 async function readJson(request: Request): Promise<Record<string, unknown> | null> {
@@ -143,7 +129,7 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
       return error(400, "slug 只能用小写英文、数字和连字符，最多 40 字符");
     }
     const now = new Date().toISOString();
-    if (!(await hq.reserve(slug, name, now))) return error(409, `slug「${slug}」已被占用，请换一个`);
+    if (!(await hq.reserve(slug, name, idea, now))) return error(409, `slug「${slug}」已被占用，请换一个`);
     const stub = await project(env, slug);
     const r = await stub.init({ slug, name, idea });
     if (!r.ok) await hq.release(slug);
