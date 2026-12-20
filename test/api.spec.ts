@@ -1089,4 +1089,55 @@ describe("Telegram 意图路由：登记与续接项目", () => {
     expect(reply).toBeTruthy();
     expect(reply!.text).toMatch(/【[a-z0-9-]+】Main：/);
   });
+
+  it("方向澄清写进项目记录并按新方向重做已有文档", async () => {
+    expect((await tgUpdate(tgMessage(9295, CHAT, 42, "/bind"))).status).toBe(200);
+    const before = await snapshot("pay-continue");
+    const handoffCount = before.handoffs.length;
+    const plannerCount = (before.plannerHistory ?? []).length;
+    expect(handoffCount).toBeGreaterThan(0);
+    expect(
+      (await tgUpdate(tgMessage(9304, CHAT, 42, "跑付聚合比价工具 指的是 给大模型做的聚合比价支付平台"))).status,
+    ).toBe(200);
+    let reply: SentMessage | undefined;
+    for (let i = 0; i < 80; i++) {
+      reply = (await sentTo(CHAT)).filter((m) => m.text.includes("【调整方向 pay-continue】")).at(-1);
+      if (reply) break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    expect(reply).toBeTruthy();
+    expect(reply!.text).toContain("方向已更新");
+    expect(reply!.text).toContain("重做");
+    expect(reply!.text).toContain("意图 #");
+    // 意图进 Planner 队列（snapshot 可见）
+    let s = await snapshot("pay-continue");
+    const queued = (s.intents ?? []).filter((i) => i.status === "queued" && i.kind === "direction");
+    expect(queued.length).toBeGreaterThan(0);
+    expect(queued.at(-1)!.text).toContain("给大模型做的聚合比价支付平台");
+    // 新方向写进了项目记录
+    expect(s.project.idea).toContain("CEO 方向澄清");
+    expect(s.project.idea).toContain("给大模型做的聚合比价支付平台");
+    // 重做真实执行：等岗位跑完，planner 有新决策，交接物仍是全套
+    for (let i = 0; i < 150 && (s.project.job === "running" || (s.plannerHistory ?? []).length <= plannerCount); i++) {
+      await new Promise((r) => setTimeout(r, 100));
+      s = await snapshot("pay-continue");
+    }
+    expect(s.project.job).toBe("idle");
+    expect((s.plannerHistory ?? []).length).toBeGreaterThan(plannerCount);
+    expect(s.handoffs.length).toBe(handoffCount);
+    expect(s.project.stage).toBe("feasibility");
+    expect(s.pending).toContain("D1"); // 门禁不受重做影响
+    // 意图由 Planner 处理完毕后标记完成
+    expect((s.intents ?? []).filter((i) => i.kind === "direction" && i.status === "queued")).toHaveLength(0);
+    expect((s.intents ?? []).filter((i) => i.kind === "direction" && i.status === "done").length).toBeGreaterThan(0);
+    // 重做完成通知推到群里
+    let done: SentMessage | undefined;
+    for (let i = 0; i < 40; i++) {
+      done = (await sentTo(CHAT)).filter((m) => m.text.includes("已重做完成") && m.text.includes("pay-continue")).at(-1);
+      if (done) break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    expect(done).toBeTruthy();
+    expect(done!.text).toContain("D1");
+  });
 });

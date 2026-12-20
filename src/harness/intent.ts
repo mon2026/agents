@@ -2,14 +2,20 @@ import { completeChat, DEFAULT_MODEL, type LlmEnv } from "../llm";
 import type { ProjectSummary } from "../domain/types";
 
 /**
- * CEO 群消息意图识别：纯查进展回状态报告；新想法/调研请求先匹配已有项目
- * （相似则续接），没有相似的登记新项目进入调研流程。LLM 优先，失败回退规则。
+ * CEO 群消息意图识别。LLM 优先，失败回退规则。按意图路由：
+ * - progress：纯查进展 → 最近更新项目的状态报告
+ * - list-projects：要项目列表
+ * - new-idea（无相似项目）：登记新项目进入调研流程
+ * - continue（有相似项目，同一件事继续推进）：续接该项目并推进流水线
+ * - redirect（对已有项目澄清/修改方向）：把新方向写进项目记录并按新方向重做已有文档
  */
 
 export type CeoIntent =
   | { kind: "list-projects" }
   | { kind: "progress" }
-  | { kind: "new-idea"; topic: string; matchedSlug: string | null };
+  | { kind: "new-idea"; topic: string; matchedSlug: string | null }
+  | { kind: "continue"; matchedSlug: string }
+  | { kind: "redirect"; matchedSlug: string };
 
 export interface IntentDecision {
   intent: CeoIntent;
@@ -22,6 +28,10 @@ export interface IntentDecision {
 const LIST_RE = /^(\/projects|\/list|项目列表|列一下项目|列出项目|列项目|有哪些项目|有什么项目|全部项目|所有项目)/;
 const NEW_IDEA_RE =
   /(调研|研究|了解|分析|评估|调查|看看|查一下|查查)一下|^(做个|做一个|搞个|搞一个|开发|立项|启动|新建|开个|开一个|我想做|我想搞|想要一个|我有个想法|有个想法|新想法|新项目|帮我想|计划做|准备做)/;
+/** 澄清/修改已有项目方向的措辞。 */
+const REDIRECT_RE = /(指的是|意思[是]|不是[^，。]*而是|方向(改|是|调整|明确)|改成|应该是|其实是|重新定义|重新理解|准确[的得]说|换句话说)/;
+/** 让已有项目继续推进的行动指令。 */
+const CONTINUE_RE = /^(开始|继续|接着|推进|动手|开工|做完|把它做完|继续做|接着做|按这个方向|就按|就这么)/;
 
 /** 规则回退：项目名/slug 直接出现在消息里，或与项目名/想法有足够的关键词重合。 */
 const GENERIC_GRAMS = new Set([
@@ -29,6 +39,7 @@ const GENERIC_GRAMS = new Set([
   "调研", "研一", "一下", "研究", "究一", "了解", "解一", "分析", "评估", "调查", "看看", "查查", "查一",
   "做个", "做一", "搞个", "搞一", "一个", "我想", "想搞", "想要", "要一", "有个", "个想", "想法", "新项",
   "帮我", "帮忙", "请帮", "继续", "把它", "这个", "那个", "什么", "怎么", "如何", "现在", "进展", "状态",
+  "开始", "指的", "方向", "不是", "而是", "先不", "保持", "记下",
 ]);
 
 export function ruleMatchProject(text: string, projects: ProjectSummary[]): string | null {
@@ -74,16 +85,42 @@ function ruleIntent(text: string, projects: ProjectSummary[]): IntentDecision {
   if (LIST_RE.test(text)) {
     return { intent: { kind: "list-projects" }, source: "rule-fallback", model: null, reason: "消息是要项目列表" };
   }
-  if (NEW_IDEA_RE.test(text)) {
-    const topic = stripTopic(text) || text;
-    const matched = ruleMatchProject(text, projects);
+  const latest = [...projects].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0]?.slug ?? null;
+  const matched = ruleMatchProject(text, projects) ?? latest;
+  // 对已有项目的方向澄清/修改：写进项目记录并按新方向重做文档
+  if (REDIRECT_RE.test(text) && matched) {
     return {
-      intent: { kind: "new-idea", topic, matchedSlug: matched },
+      intent: { kind: "redirect", matchedSlug: matched },
       source: "rule-fallback",
       model: null,
-      reason: matched
-        ? `消息像新想法/调研请求，且与已有项目 ${matched} 相似`
-        : "消息像新想法/调研请求，且没有相似的已有项目",
+      reason: `消息在澄清或修改项目 ${matched} 的方向`,
+    };
+  }
+  // 行动指令：让已有项目继续推进
+  if (CONTINUE_RE.test(text) && matched) {
+    return {
+      intent: { kind: "continue", matchedSlug: matched },
+      source: "rule-fallback",
+      model: null,
+      reason: `消息是让项目 ${matched} 继续推进的行动指令`,
+    };
+  }
+  if (NEW_IDEA_RE.test(text)) {
+    const topic = stripTopic(text) || text;
+    const similar = ruleMatchProject(text, projects);
+    if (similar) {
+      return {
+        intent: { kind: "continue", matchedSlug: similar },
+        source: "rule-fallback",
+        model: null,
+        reason: `消息和已有项目 ${similar} 是同一件事，续接推进`,
+      };
+    }
+    return {
+      intent: { kind: "new-idea", topic, matchedSlug: null },
+      source: "rule-fallback",
+      model: null,
+      reason: "消息像新想法/调研请求，且没有相似的已有项目",
     };
   }
   return { intent: { kind: "progress" }, source: "rule-fallback", model: null, reason: "消息像进展询问，回最近更新项目的状态" };
@@ -109,6 +146,14 @@ function parseLlmIntent(raw: string, projects: ProjectSummary[]): IntentDecision
   const reason = (parsed.reason ?? "").slice(0, 200);
   if (parsed.intent === "list-projects") {
     return { intent: { kind: "list-projects" }, source: "llm", model: null, reason: reason || "消息是要项目列表" };
+  }
+  if (parsed.intent === "redirect") {
+    if (!matchedSlug) return null;
+    return { intent: { kind: "redirect", matchedSlug }, source: "llm", model: null, reason: reason || `消息在澄清项目 ${matchedSlug} 的方向` };
+  }
+  if (parsed.intent === "continue") {
+    if (!matchedSlug) return null;
+    return { intent: { kind: "continue", matchedSlug }, source: "llm", model: null, reason: reason || `消息是让项目 ${matchedSlug} 继续推进` };
   }
   if (parsed.intent === "new-idea") {
     const topic = (parsed.topic ?? "").trim().slice(0, 80);
@@ -139,27 +184,24 @@ export async function classifyCeoMessage(
     .slice(0, 30)
     .map((p) => `- ${p.slug}｜${p.name}｜阶段 ${p.stage}｜想法：${(p.idea ?? "").slice(0, 80)}`)
     .join("\n");
-  const result = await completeChat(
-    env,
-    [
-      {
-        role: "system",
-        content:
-          "你是虚拟软件公司的消息路由。判断 CEO 群消息的意图，并判断它是否和某个已有项目相似。只输出一个 JSON 对象，不要输出其他文字。不要输出密钥或令牌。",
-      },
-      {
-        role: "user",
-        content: [
-          `CEO 消息：「${text}」`,
-          projects.length ? `已有项目：\n${catalog}` : "还没有任何项目。",
-          "意图只能是：new-idea（新想法/调研/开发请求，想启动或继续做某件事）、progress（纯查进展/闲聊/其他）、list-projects（要项目列表）。",
-          "如果是 new-idea：topic 是这件事的简短名字（去掉「调研一下」「做个」这类动词）；matched_slug 是相似项目的 slug（消息和项目讲的是同一件事或同一主题时才算相似，拿不准就留空），没有相似项目就留空。",
-          "输出格式：{\"intent\":\"new-idea|progress|list-projects\",\"topic\":\"...\",\"matched_slug\":\"...\",\"reason\":\"一句话理由\"}",
-        ].join("\n"),
-      },
-    ],
-    fetcher,
-  );
+  const result = await completeChat(env, [
+    {
+      role: "system",
+      content:
+        "你是虚拟软件公司的消息路由。判断 CEO 群消息的意图，并判断它针对哪个已有项目。只输出一个 JSON 对象，不要输出其他文字。不要输出密钥或令牌。",
+    },
+    {
+      role: "user",
+      content: [
+        `CEO 消息：「${text}」`,
+        projects.length ? `已有项目：\n${catalog}` : "还没有任何项目。",
+        "意图只能是：new-idea（新想法/调研/开发请求，想启动一件和已有项目都不同的事）、redirect（对某个已有项目的方向澄清或修改，比如「X 指的是 Y」「不是 A 是 B」「改成 Z」，或在此基础上让项目按新理解重做）、continue（让某个已有项目继续推进的行动指令，比如「开始」「继续」「接着做」）、progress（纯查进展/闲聊/其他）、list-projects（要项目列表）。",
+        "如果是 new-idea：topic 是这件事的简短名字（去掉「调研一下」「做个」这类动词）；matched_slug 留空。",
+        "如果是 redirect 或 continue：matched_slug 是目标项目的 slug（redirect 拿不准目标时选最近更新的项目），没有合适项目就改判 progress。",
+        "输出格式：{\"intent\":\"new-idea|redirect|continue|progress|list-projects\",\"topic\":\"...\",\"matched_slug\":\"...\",\"reason\":\"一句话理由\"}",
+      ].join("\n"),
+    },
+  ], fetcher);
   if (!result?.text.trim()) return fallback;
   const parsed = parseLlmIntent(result.text, projects);
   return parsed ? { ...parsed, model: result.model || DEFAULT_MODEL } : fallback;

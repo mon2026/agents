@@ -110,22 +110,32 @@ async function handleMessage(message: TelegramMessage, env: Env): Promise<void> 
     return;
   }
 
-  // 新想法/调研请求：先续接相似项目，没有才登记新项目。
-  const { topic, matchedSlug } = decision.intent;
-  if (matchedSlug && projects.some((p) => p.slug === matchedSlug)) {
-    const r = await (await getAgentByName(env.ProjectAgent, matchedSlug)).resumePipeline(body);
+  // 续接相似项目 / 调整已有项目方向 / 登记新项目，按意图分流。
+  if (decision.intent.kind === "continue") {
+    const slug = decision.intent.matchedSlug;
+    const r = await (await getAgentByName(env.ProjectAgent, slug)).resumePipeline(body);
     if (r.ok) {
-      const matched = projects.find((p) => p.slug === matchedSlug)!;
+      const matched = projects.find((p) => p.slug === slug)!;
       await say(
-        `【续接项目 ${matchedSlug}】这条消息和已有项目「${matched.name}」是同一件事（${decision.reason}），已继续推进它。\n${r.value.reply}`,
+        `【续接项目 ${slug}】这条消息和「${matched.name}」是同一件事（${decision.reason}），已继续推进它。\n${r.value.reply}`,
       );
       return;
     }
-    await say(`【续接项目 ${matchedSlug}】没能继续推进：${r.error}`);
+    await say(`【续接项目 ${slug}】没能继续推进：${r.error}`);
+    return;
+  }
+  if (decision.intent.kind === "redirect") {
+    const slug = decision.intent.matchedSlug;
+    const r = await (await getAgentByName(env.ProjectAgent, slug)).updateDirection(body);
+    if (r.ok) {
+      await say(`【调整方向 ${slug}】${r.value.reply}`);
+      return;
+    }
+    await say(`【调整方向 ${slug}】没能更新：${r.error}`);
     return;
   }
 
-  const name = (topic || body).slice(0, 80);
+  const name = (decision.intent.topic || body).slice(0, 80);
   const idea = body.slice(0, 4000);
   let slug = makeSlug(undefined, name);
   if (!SLUG_RE.test(slug) || slug.length > 40) slug = makeSlug(undefined, "");

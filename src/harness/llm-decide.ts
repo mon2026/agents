@@ -119,6 +119,11 @@ function plannerContext(input: PlannerInput, ctx: { name: string; idea: string; 
     `PR：${eng.prUrl || "无"}`,
     `测试结论：${input.testVerdict}`,
     executionContext(input),
+    input.intents?.length
+      ? `意图队列（Main/worker/CEO 消息产生的新意图，由你统一规划落地；处理完的会标记完成）：\n${input.intents
+          .map((i) => `#${i.seq}［${i.kind}］来自 ${i.fromActor}：${i.text.slice(0, 120)}`)
+          .join("\n")}`
+      : "",
     `当前任务：${ctx.job === "running" ? ctx.jobLabel || "进行中" : "空闲"}`,
     `合法选项（只能选其中一个）：\n${legal.join("\n")}`,
     "kind 只能是：handoff、wait-ceo、engineering-start、track、wait-worker、idle、stopped。",
