@@ -30,6 +30,8 @@ export interface HandoffDef {
   guidance: string;
   /** 调研类交接物：生成前先联网搜索真实信息（DeepSeek Search API），失败降级不中断。 */
   research?: boolean;
+  /** 发现类交接物：产出后从中提取可行动意图（fix/follow-up），交 Planner 统一规划（可跨角色派工）。 */
+  extractIntents?: boolean;
 }
 
 const FACT_RULE =
@@ -57,6 +59,7 @@ export const HANDOFFS: HandoffDef[] = [
     dependsOn: ["idea-card"],
     guidance: `${FACT_RULE} 末尾「交给监控的初始名单」列 3 到 6 个名称。`,
     research: true,
+    extractIntents: true,
   },
   {
     key: "watchlist",
@@ -68,6 +71,7 @@ export const HANDOFFS: HandoffDef[] = [
     dependsOn: ["competitor-research"],
     guidance: `名单必须只来自竞品调研里的初始名单。${FACT_RULE}`,
     research: true,
+    extractIntents: true,
   },
   {
     key: "baseline",
@@ -79,6 +83,7 @@ export const HANDOFFS: HandoffDef[] = [
     dependsOn: ["competitor-research", "watchlist"],
     guidance: `基线只记录监控名单内的对象。${FACT_RULE}`,
     research: true,
+    extractIntents: true,
   },
   {
     key: "feasibility",
@@ -122,6 +127,7 @@ export const HANDOFFS: HandoffDef[] = [
     dependsOn: ["requirements-acceptance", "engineering-delivery"],
     guidance:
       "流程：Cursor 研发 agent 开 PR → CI 通过后研发侧合并 → 测试岗按本计划实测并登记结论（不通过退回研发）→ 通过后才部署内部预览。本草稿结论必须写「未测试（代码合并后实测），不得提交公开上线申请」。按验收编号写测试计划（主路径、失败路径、演示路径）。",
+    extractIntents: true,
   },
   {
     key: "release-checklist",
@@ -132,6 +138,7 @@ export const HANDOFFS: HandoffDef[] = [
     template: "release-checklist",
     dependsOn: ["engineering-delivery", "test-report"],
     guidance: "Cloudflare Worker 名使用本项目 slug，与公司系统的 Worker 分开。分两步写：测试通过后先部署到内部预览（workers.dev，带 ACCESS_TOKEN 内部口令，不算公开上线）；公开上线必须测试通过并经 CEO 批准 D2。所有勾选项保持未勾选。申请公开上线写「否」，因为测试未通过。",
+    extractIntents: true,
   },
   {
     key: "environment-rollback",
@@ -142,6 +149,7 @@ export const HANDOFFS: HandoffDef[] = [
     template: "environment-rollback",
     dependsOn: ["engineering-delivery"],
     guidance: "生产环境写「仅在 CEO 批准后」。不写任何密钥值。",
+    extractIntents: true,
   },
   {
     key: "ads-plan",
@@ -222,6 +230,7 @@ export const HANDOFFS: HandoffDef[] = [
     template: "weekly-report",
     dependsOn: ["watchlist", "baseline"],
     guidance: `${FACT_RULE} 无法联网复查时，本周变化写「未复查：需人工按监控名单核对公开来源」。`,
+    extractIntents: true,
   },
   {
     key: "marketing-plan",

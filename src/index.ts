@@ -193,6 +193,14 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
     return fromResult(await stub.setSocialChannels({ channels }));
   }
 
+  if (action === "intents") {
+    const kind = str(body.kind);
+    const text = str(body.text);
+    if (!text.trim()) return error(400, "必须写清意图内容");
+    if (text.length > MAX_NOTE) return error(400, `意图内容最多 ${MAX_NOTE} 字`);
+    return fromResult(await stub.submitIntentAndPlan({ fromActor: "ceo-console", kind: kind || "follow-up", text }));
+  }
+
   if (action === "messages") {
     const text = str(body.text);
     if (text.length > MAX_NOTE) return error(400, `消息最多 ${MAX_NOTE} 字`);

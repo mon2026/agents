@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { HANDOFFS } from "../src/domain/catalog";
 import { EMPTY_ENGINEERING, type Decision } from "../src/domain/types";
 import { replyToCeo, reportToCeo } from "../src/harness/main";
-import { describeHarness, explainPlan, nextHandoff, planNext, type PlannerInput } from "../src/harness/planner";
+import { describeHarness, explainPlan, legalPlans, nextHandoff, planNext, type PlannerInput } from "../src/harness/planner";
 import { MAIN_AGENT, PLANNER_AGENT, WORKERS, workerById } from "../src/harness/registry";
 
 const d1 = (outcome: string): Decision => ({
@@ -288,6 +288,50 @@ describe("Main 对话回复", () => {
     expect(text.split(reason).length - 1).toBe(1);
     expect(text.match(/developers\.cloudflare\.com/g)?.length).toBe(1);
     expect(text).toContain("回炉重试");
+  });
+});
+
+describe("跨角色意图流：修复意图交 Planner 规划", () => {
+  const present = new Set(HANDOFFS.map((h) => h.key));
+  const deployed = {
+    stage: "operate" as const,
+    present,
+    decisions: [
+      d1("做"),
+      { id: "D2" as const, outcome: "批准", note: "上线", decidedAt: "", recordedBy: "ceo-console" as const },
+    ],
+    engineering: {
+      ...EMPTY_ENGINEERING,
+      status: "test-passed" as const,
+      repoUrl: "https://github.com/mon2026/alert-test",
+      deployUrl: "https://alert.moncici.workers.dev",
+      publicUrl: "https://alert.moncici.workers.dev",
+      cursorAgentId: "agent-123",
+    },
+    testVerdict: "通过" as const,
+  };
+  const fixIntent = { seq: 3, at: "", fromActor: "ops", kind: "fix" as const, text: "线上报错：/api/scan 502", status: "queued" as const };
+
+  it("已上线项目的修复意图：Planner 跨角色派研发修复", () => {
+    const plan = planNext(input({ ...deployed, intents: [fixIntent] }));
+    expect(plan.kind).toBe("intent-fix");
+    if (plan.kind === "intent-fix") {
+      expect(plan.intentSeq).toBe(3);
+      expect(plan.report).toContain("交回研发修复");
+    }
+    expect(legalPlans(input({ ...deployed, intents: [fixIntent] }))).toContainEqual(
+      expect.objectContaining({ kind: "intent-fix", intentSeq: 3 }),
+    );
+  });
+
+  it("未上线、研发忙或 follow-up 意图不触发 intent-fix", () => {
+    expect(planNext(input({ ...deployed, intents: [{ ...fixIntent, kind: "follow-up" }] })).kind).not.toBe("intent-fix");
+    const notDeployed = { ...deployed, engineering: { ...deployed.engineering, publicUrl: null } };
+    expect(planNext(input({ ...notDeployed, intents: [fixIntent] })).kind).not.toBe("intent-fix");
+    const coding = { ...deployed, engineering: { ...deployed.engineering, status: "coding" as const } };
+    expect(planNext(input({ ...coding, intents: [fixIntent] })).kind).not.toBe("intent-fix");
+    const noD2 = { ...deployed, decisions: [d1("做")] };
+    expect(planNext(input({ ...noD2, intents: [fixIntent] })).kind).not.toBe("intent-fix");
   });
 });
 

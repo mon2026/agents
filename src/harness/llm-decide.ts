@@ -52,6 +52,7 @@ const CONFUSED_KINDS = new Set([
 function planLabel(plan: Plan): string {
   if (plan.kind === "handoff") return `handoff key=${plan.key} worker=${plan.workerId} title=${plan.title}`;
   if (plan.kind === "wait-ceo") return `wait-ceo pending=${plan.pending.join(",")}`;
+  if (plan.kind === "intent-fix") return `intent-fix intentSeq=${plan.intentSeq} ${plan.report}`;
   if (plan.kind === "track" || plan.kind === "wait-worker") return `${plan.kind} worker=${plan.workerId} ${plan.activity}`;
   return `${plan.kind} ${plan.report}`;
 }
@@ -126,7 +127,7 @@ function plannerContext(input: PlannerInput, ctx: { name: string; idea: string; 
       : "",
     `当前任务：${ctx.job === "running" ? ctx.jobLabel || "进行中" : "空闲"}`,
     `合法选项（只能选其中一个）：\n${legal.join("\n")}`,
-    "kind 只能是：handoff、wait-ceo、engineering-start、track、wait-worker、idle、stopped。",
+    "kind 只能是：handoff、wait-ceo、engineering-start、intent-fix、track、wait-worker、idle、stopped。",
     "不要把阶段名 intake、feasibility、build 或角色名 planner 写成 kind。",
     '示例 JSON：{"kind":"handoff","key":"idea-card","workerId":"product","requirements":"收成可验证的想法","goals":"写清给谁用","progress":"还没有交接物","nextAction":"派产品经理写想法卡","why":"intake 的第一份交接物还没写，前置已齐。"}',
     '输出 JSON：{"kind":"","key":"","workerId":"","requirements":"","goals":"","progress":"","nextAction":"","why":""}',

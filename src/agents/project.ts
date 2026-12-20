@@ -37,7 +37,7 @@ import {
   type WorkerInvocation,
 } from "../domain/types";
 import { replyToCeo, reportToCeo, type CeoReport, type ChatMessage } from "../harness/main";
-import { classifyCeoMessage } from "../harness/intent";
+import { classifyCeoMessage, extractActionableIntents } from "../harness/intent";
 import { composeMainReply, decidePlanner, decideWorker } from "../harness/llm-decide";
 import {
   describeHarness,
@@ -315,6 +315,19 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
     const seq = row[0]?.seq ?? 0;
     this.log("planner", "新意图进队列", `#${seq}［${input.kind}］${input.text.slice(0, 150)}`);
     return seq;
+  }
+
+  /** 登记意图并立即交给 Planner 规划（控制台/测试入口；群消息和 worker 产出走各自内部路径）。 */
+  async submitIntentAndPlan(input: { fromActor: string; kind: string; text: string }): Promise<Result<{ seq: number }>> {
+    try {
+      if (!this.state.slug) return { ok: false, status: 404, error: "项目不存在" };
+      if (this.state.stage === "stopped") return { ok: false, status: 409, error: "项目已停止" };
+      const seq = await this.submitIntent(input);
+      if (this.state.job !== "running") await this.kickPlanner();
+      return { ok: true, value: { seq } };
+    } catch (err) {
+      return fail(err);
+    }
   }
 
   /** Planner 把队列里的意图全部处理完（重做/推进落地）后标记完成。 */
@@ -837,6 +850,23 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
           }
         }
 
+        if (plan.kind === "intent-fix") {
+          // 跨角色意图落地：岗位发现的问题（来源可以是运维/测试/监控）交回研发修复，
+          // 走生产问题回炉链路：Cursor 修复 → PR/CI/合并 → 测试 → 重新公开部署。
+          const intent = this.intents().find((i) => i.seq === plan.intentSeq && i.status === "queued");
+          this.patch({ job: "idle", jobLabel: null, currentWorker: null });
+          if (intent) {
+            this.patch({ testVerdict: "不通过", lastError: `生产问题：${intent.text.slice(0, 400)}` });
+            this.log("planner", "按修复意图把生产问题交回研发", `#${intent.seq}［${intent.fromActor}］${intent.text.slice(0, 400)}`);
+            this.saveEngineering({ productionIssue: intent.text, testNote: intent.text });
+            await this.sendBack(this.engineering(), "production", intent.text);
+          } else {
+            this.log("planner", "修复意图已处理过", `#${plan.intentSeq}`);
+          }
+          this.addMessage("main", await this.mainReply(undefined, { ...EMPTY, ...this.state, job: "idle", jobLabel: null }));
+          return;
+        }
+
         if (plan.kind === "engineering-start") {
           this.patch({ job: "idle", jobLabel: null, currentWorker: null });
           await this.startEngineering({}, true);
@@ -927,6 +957,15 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
       this.log(def.role, `交出${def.title}`, gen.warning ? `${how}；${gen.warning}` : how);
       this.finishInvocation(seq, "succeeded", content, gen.warning ?? null);
       await this.syncToNotion(def.key, def.title, content, old?.notionPageId ?? null);
+      // 发现类交接物：从产出里提取可行动意图（如运维发现线上报错→修复意图），交 Planner 统一规划（可跨角色派工）
+      if (def.extractIntents) {
+        const found = await extractActionableIntents(this.env, { roleTitle: roleTitle(def.role), title: def.title, content });
+        for (const item of found) await this.submitIntent({ fromActor: def.role, kind: item.kind, text: item.text });
+        if (found.length) {
+          this.log(def.role, "从交接物提取可行动意图", found.map((f) => `［${f.kind}］${f.text.slice(0, 80)}`).join("；"));
+          await this.kickPlanner();
+        }
+      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       this.finishInvocation(seq, "failed", null, msg);
@@ -1154,6 +1193,11 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
         });
         this.patch({ lastError: null });
         this.log("ops", "已公开部署", result.message);
+        // 修复意图的完整链路（发现→意图→研发修复→测试→重新部署）走完，标记队列里的意图完成
+        if (this.intents().some((i) => i.status === "queued")) {
+          this.completeQueuedIntents();
+          await this.notifyTelegramText(`【${this.state.name}】（${this.state.slug}）修复已完成并重新公开部署：${result.url}。`);
+        }
         return;
       }
       this.recordExternalFailure("public_deploy", result.message);
@@ -1229,6 +1273,11 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
           });
           this.patch({ lastError: null });
           this.log("ops", "已公开部署", started.message);
+          // 修复意图的完整链路（发现→意图→研发修复→测试→重新部署）走完，标记队列里的意图完成
+          if (this.intents().some((i) => i.status === "queued")) {
+            this.completeQueuedIntents();
+            await this.notifyTelegramText(`【${this.state.name}】（${this.state.slug}）修复已完成并重新公开部署：${started.url}。`);
+          }
           return execution;
         }
         this.saveExecution(kind, {

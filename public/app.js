@@ -16,6 +16,22 @@ const DECISIONS = {
   D6: { title: "D6 是否在推特发帖", outcomes: ["批准", "不批准"] },
   D7: { title: "D7 是否在 Reddit 发帖", outcomes: ["批准", "不批准"] },
 };
+
+const ACTOR_TITLES = new Map(
+  Object.entries({
+    product: "产品经理",
+    engineering: "研发",
+    qa: "测试",
+    growth: "增长",
+    sales: "销售",
+    ops: "运维",
+    marketing: "市场营销",
+    research: "竞品调研",
+    monitor: "竞品长期监控",
+    "ceo-telegram": "CEO（群消息）",
+    "ceo-console": "CEO（控制台）",
+  }),
+);
 const ACTIONS = {
   public_deploy: "在 Cloudflare 公开部署",
   ad_spend: "花钱投放",
@@ -552,7 +568,7 @@ function renderPlanner(f, now, history, intents = []) {
         "li",
         {},
         el("time", { class: "meta" }, fmtTime(item.at)),
-        `#${item.seq}［${item.kind}］${item.status === "done" ? "✓ 已完成" : "排队中"}｜来自 ${item.fromActor}：${item.text.slice(0, 120)}`,
+        `#${item.seq}［${item.kind}］${item.status === "done" ? "✓ 已完成" : "排队中"}｜来自 ${ACTOR_TITLES.get(item.fromActor) || item.fromActor}：${item.text.slice(0, 120)}`,
       ),
     );
   }

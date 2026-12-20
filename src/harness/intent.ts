@@ -206,3 +206,46 @@ export async function classifyCeoMessage(
   const parsed = parseLlmIntent(result.text, projects);
   return parsed ? { ...parsed, model: result.model || DEFAULT_MODEL } : fallback;
 }
+
+/**
+ * 从角色交接物里提取可行动意图（如运维发现线上报错→修复意图、测试发现缺陷→修复意图、
+ * 监控发现竞品大动作→跟进意图），交给 Planner 统一规划（可跨角色派工）。
+ * LLM 失败或没有可行动发现时返回空数组，不阻塞交接物流程。
+ */
+export async function extractActionableIntents(
+  env: LlmEnv,
+  input: { roleTitle: string; title: string; content: string },
+  fetcher: typeof fetch = fetch,
+): Promise<{ kind: "fix" | "follow-up"; text: string }[]> {
+  if (env.LLM_MODE === "template") return [];
+  const result = await completeChat(env, [
+    {
+      role: "system",
+      content:
+        "你是虚拟软件公司的意图提取器。从岗位交接物里找出需要其他岗位跟进的可行动发现。只输出一个 JSON 数组，不要输出其他文字。",
+    },
+    {
+      role: "user",
+      content: [
+        `岗位：${input.roleTitle}`,
+        `交接物：${input.title}`,
+        `内容节选：\n${input.content.slice(0, 3000)}`,
+        "只提取「需要别的岗位接下来做具体动作」的发现：fix=发现了缺陷/线上报错/需要研发修复的问题；follow-up=需要跟进核实或推进的事项（如竞品大动作、待核实的风险）。",
+        "没有可行动发现就输出 []。每条一句话，写清现象和需要做什么。最多 3 条。",
+        '输出格式：[{"kind":"fix|follow-up","text":"..."}]',
+      ].join("\n"),
+    },
+  ], fetcher);
+  if (!result?.text.trim()) return [];
+  const jsonText = result.text.trim().replace(/^```(?:json)?\s*|\s*```$/g, "");
+  try {
+    const parsed = JSON.parse(jsonText) as { kind?: string; text?: string }[];
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((x) => x && typeof x.text === "string" && x.text.trim() && (x.kind === "fix" || x.kind === "follow-up"))
+      .slice(0, 3)
+      .map((x) => ({ kind: x.kind as "fix" | "follow-up", text: String(x.text).slice(0, 300) }));
+  } catch {
+    return [];
+  }
+}
