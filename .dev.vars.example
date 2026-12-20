@@ -36,3 +36,10 @@ CEO_TOKEN=change-me-local-token
 # TELEGRAM_BOT_TOKEN=
 # TELEGRAM_CHAT_ID=
 # TELEGRAM_WEBHOOK_SECRET=
+
+# 可选：D7 批准后在 Reddit 发帖。在 reddit.com/prefs/apps 创建 script 应用，
+# 四项凭据配齐才可用；缺任何一项发帖会明确失败。
+# REDDIT_CLIENT_ID=
+# REDDIT_CLIENT_SECRET=
+# REDDIT_USERNAME=
+# REDDIT_PASSWORD=

@@ -14,12 +14,12 @@ const DECISIONS = {
   D4: { title: "D4 是否对外报价收款", outcomes: ["批准", "不批准"], limit: "价格或折扣边界" },
   D5: { title: "D5 继续 / 转向 / 停止", outcomes: ["继续", "转向", "停止"] },
   D6: { title: "D6 是否在推特发帖", outcomes: ["批准", "不批准"] },
+  D7: { title: "D7 是否在 Reddit 发帖", outcomes: ["批准", "不批准"] },
 };
 const ACTIONS = {
   public_deploy: "在 Cloudflare 公开部署",
   ad_spend: "花钱投放",
   external_quote: "对外报价和收款",
-  social_post: "在推特发帖",
 };
 const ROLE_LABEL = {
   main: "Main",
@@ -152,8 +152,8 @@ async function loadHealth() {
     el("span", {}, h.cloudflareDeployConfigured ? "公开部署：已配置" : "公开部署：缺 Cloudflare 凭据"),
     el("span", {}, h.adsConfigured ? "投放：已配置" : "投放：缺广告账户"),
     el("span", {}, h.quoteConfigured ? "报价收款：已配置" : "报价收款：缺通道"),
-    el("span", {}, h.twitterConfigured ? "推特：已配置" : "推特：未配置"),
     el("span", {}, h.telegramConfigured ? "Telegram：已配置" : "Telegram：缺机器人令牌"),
+    ...(h.socialChannels || []).map((c) => el("span", {}, `${c.name}：${c.configured ? "已配置" : "缺凭据"}`)),
   );
 }
 
@@ -212,7 +212,9 @@ function renderDetail() {
     job.textContent = `上次派工失败：${project.lastError}`;
     job.className = "job error";
   } else {
-    job.textContent = pending.length ? `等待 CEO 决定：${pending.map((p) => DECISIONS[p].title).join("、")}` : "";
+    job.textContent = pending.length
+      ? `等待 CEO 决定：${pending.map((p) => current.decisionCatalog?.[p]?.title ?? DECISIONS[p]?.title ?? p).join("、")}`
+      : "";
   }
   f("ceo-report").textContent = ceoReport?.summary || "";
   renderChat(f, project, current.messages || []);
@@ -220,9 +222,9 @@ function renderDetail() {
   renderInvocations(f, current.invocations || []);
   renderHarness(f, harness);
 
-  renderDecisionForm(f, project, pending);
-  renderTweetDraft(f, current.social);
-  renderActions(f, externalActions, current.executions);
+  renderDecisionForm(f, project, pending, current.decisionCatalog);
+  renderSocialChannels(f, current);
+  renderActions(f, externalActions, current.executions, current.socialChannels);
   renderRegen(f, project);
   renderEngineering(f, project, current.engineering);
   renderDocs(f, handoffs, workspace);
@@ -238,23 +240,53 @@ function renderDetail() {
   if (chatLog) chatLog.scrollTop = chatLog.scrollHeight;
 }
 
-function renderTweetDraft(f, social) {
-  const box = f("tweet-draft");
+function renderSocialChannels(f, current) {
+  const box = f("social-channels");
   if (!box) return;
-  const draft = social?.tweetDraft;
-  if (!draft?.text) {
-    box.replaceChildren(el("p", { class: "muted" }, "测试通过后，市场与社交媒体运营会生成一条待批准的推特草稿。未批准不会发帖。"));
+  const channels = current.socialChannels || [];
+  const social = current.social || { drafts: {}, approved: {} };
+  box.replaceChildren();
+  if (!channels.length) {
+    box.append(el("p", { class: "muted" }, "还没有注册任何社媒发帖渠道。"));
     return;
   }
-  const source = draft.model ? `${draft.source}（${draft.model}）` : draft.source;
-  box.replaceChildren(
-    el("p", { class: "muted" }, social.approvedText ? "CEO 已批准，发帖使用批准时的正文。" : "草稿，未批准不得发布。"),
-    el("p", {}, draft.text),
-    el("p", { class: "muted" }, `生成方式：${source}`),
-  );
+  for (const ch of channels) {
+    const draft = social.drafts?.[ch.id];
+    const approved = Boolean(social.approved?.[ch.id]);
+    const card = el("div", { class: `agent ${ch.enabled ? "working" : ""}` });
+    const head = el("strong", {}, `${ch.name}（${ch.decisionId}）`);
+    const toggle = el(
+      "button",
+      { type: "button", class: "secondary", onclick: async () => {
+        try {
+          const next = ch.enabled
+            ? (channels.filter((c) => c.enabled && c.id !== ch.id).map((c) => c.id))
+            : [...channels.filter((c) => c.enabled).map((c) => c.id), ch.id];
+          await api(`/projects/${current.project.slug}/channels`, { method: "POST", body: JSON.stringify({ channels: next }) });
+          await openProject(current.project.slug);
+        } catch (err) {
+          alert(`调整渠道失败：${err.message}`);
+        }
+      } },
+      ch.enabled ? "关闭渠道" : "开启渠道",
+    );
+    card.append(
+      el("div", { class: "title-row" }, head, toggle),
+      el("p", { class: "muted" }, `${ch.enabled ? "已开启" : "已关闭"}｜${ch.configured ? "凭据已配置" : "凭据未配置（批准后发帖会明确失败）"}`),
+    );
+    if (ch.enabled && ch.draftReady && draft) {
+      card.append(el("p", { class: "muted" }, approved ? "CEO 已批准，发帖使用批准时的内容。" : "草稿，未批准不得发布。"));
+      if (draft.text) card.append(el("p", {}, draft.text));
+      if (draft.title) card.append(el("h3", {}, draft.title), el("p", { class: "muted" }, `目标版面：r/${draft.subreddit}`), el("p", { class: "muted" }, draft.body));
+      card.append(el("p", { class: "muted" }, `生成方式：${draft.model ? `${draft.source}（${draft.model}）` : draft.source}`));
+    } else if (ch.enabled) {
+      card.append(el("p", { class: "muted" }, "测试通过后会生成本渠道的待批准草稿。"));
+    }
+    box.append(card);
+  }
 }
 
-function renderDecisionForm(f, project, pending) {
+function renderDecisionForm(f, project, pending, catalog) {
   const card = f("pending-card");
   if (project.stage === "stopped") return card.remove();
   if (!pending.length) {
@@ -269,7 +301,7 @@ function renderDecisionForm(f, project, pending) {
     return;
   }
   for (const id of pending) {
-    const title = DECISIONS[id].title;
+    const title = catalog?.[id]?.title ?? DECISIONS[id]?.title ?? id;
     const button = el("button", { type: "button" }, "批准");
     button.addEventListener("click", async () => {
       if (!confirm(`确认批准「${title}」？`)) return;
@@ -288,12 +320,16 @@ function renderDecisionForm(f, project, pending) {
   }
 }
 
-function renderActions(f, checks, executions) {
+function renderActions(f, checks, executions, socialChannels) {
   const box = f("actions");
   f("action-msg").textContent = actionMsg;
   const execBox = f("executions");
   execBox.replaceChildren();
-  for (const [kind, title] of Object.entries(ACTIONS)) {
+  const entries = [
+    ...Object.entries(ACTIONS),
+    ...(socialChannels || []).map((c) => [c.actionKind, c.actionTitle]),
+  ];
+  for (const [kind, title] of entries) {
     const c = checks[kind];
     const ex = executions?.[kind];
     if (ex && ex.status !== "idle") {

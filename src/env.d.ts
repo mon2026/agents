@@ -38,4 +38,9 @@ interface Env {
   TELEGRAM_CHAT_ID?: string;
   /** 可选：Telegram webhook 的 secret_token。不填时复用 CEO_TOKEN。 */
   TELEGRAM_WEBHOOK_SECRET?: string;
+  /** 可选：Reddit OAuth2 script 应用。D7 批准后发帖需要四项凭据齐全。 */
+  REDDIT_CLIENT_ID?: string;
+  REDDIT_CLIENT_SECRET?: string;
+  REDDIT_USERNAME?: string;
+  REDDIT_PASSWORD?: string;
 }

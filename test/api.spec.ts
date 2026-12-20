@@ -1,6 +1,8 @@
 import { exports } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import { handoffsForStage } from "../src/domain/catalog";
+import { DECISION_OUTCOMES, DECISION_TITLES } from "../src/domain/types";
+import { SOCIAL_CHANNELS } from "../src/external/social-channels";
 import { handleTelegramWebhook } from "../src/telegram-webhook";
 import type { ProjectSnapshot } from "../src/agents/project";
 
@@ -55,7 +57,7 @@ describe("鉴权", () => {
     expect(js).toContain("oneClick: true");
     expect(js).toContain("confirm(`确认批准");
     expect(js).toContain("批准");
-    expect(html).toContain("推特发帖草稿");
+    expect(html).toContain("社媒发帖渠道");
     expect(js).toContain("D6 是否在推特发帖");
   });
 
@@ -97,8 +99,11 @@ describe("鉴权", () => {
       cloudflareDeployConfigured: true,
       adsConfigured: true,
       quoteConfigured: true,
-      twitterConfigured: true,
     });
+    expect(r.body.socialChannels).toEqual([
+      { id: "x", name: "推特（X）", configured: true },
+      { id: "reddit", name: "Reddit", configured: true },
+    ]);
     expect(JSON.stringify(r.body)).not.toMatch(/test-ceo-token|test-cursor-key|test-github-token|test-x-token|test-cf-token|test-ads-token|test-resend|test-stripe/);
   });
 
@@ -661,34 +666,114 @@ describe("生产问题回炉", () => {
   });
 });
 
-describe("推特发帖门禁", () => {
-  it("测试通过后生成草稿，未批准不能发帖", async () => {
+const draftText = (d: unknown) => (d && typeof d === "object" && "text" in d ? String((d as { text: string }).text) : "");
+const draftTitle = (d: unknown) => (d && typeof d === "object" && "title" in d ? String((d as { title: string }).title) : "");
+
+describe("社媒发帖门禁（多渠道可插拔）", () => {
+  it("渠道注册表：X 和 Reddit 已注册，决策编号和动作类型各自独立", () => {
+    expect(SOCIAL_CHANNELS.map((c) => c.id)).toEqual(["x", "reddit"]);
+    expect(SOCIAL_CHANNELS.map((c) => c.decisionId)).toEqual(["D6", "D7"]);
+    expect(SOCIAL_CHANNELS.map((c) => c.actionKind)).toEqual(["social_post:x", "social_post:reddit"]);
+    expect(DECISION_TITLES.D6).toContain("推特");
+    expect(DECISION_TITLES.D7).toContain("Reddit");
+    expect(DECISION_OUTCOMES.D7).toEqual(["批准", "不批准"]);
+  });
+
+  it("测试通过后按已开启渠道生成草稿，未批准不能发帖", async () => {
     const slug = "tweet-draft";
     await readyForPublicDeploy(slug);
     const s = await snapshot(slug);
-    expect(s.social.tweetDraft?.text).toBeTruthy();
-    expect(s.social.tweetDraft?.text).toContain("tweet-draft");
+    // 市场计划生成时渠道建议为默认（模板模式全开），两个渠道都有草稿
+    expect(s.project.socialChannels).toEqual(["x", "reddit"]);
+    expect(draftText(s.social.drafts.x)).toBeTruthy();
+    expect(draftText(s.social.drafts.x)).toContain("tweet-draft");
+    expect(draftTitle(s.social.drafts.reddit)).toBeTruthy();
+    expect(s.socialChannels.find((c) => c.id === "x")?.draftReady).toBe(true);
     expect(s.pending).toContain("D6");
-    expect(s.workspace["handoffs/tweet-draft.md"]).toContain("未批准不得发布");
-    expect((await call(`/projects/${slug}/actions`, { body: { kind: "social_post" } })).status).toBe(403);
+    expect(s.pending).toContain("D7");
+    // 渠道建议写进了市场计划交接物，说明为什么
+    const plan = s.handoffs.find((h) => h.key === "marketing-plan");
+    expect(plan?.content).toContain("社媒发帖渠道建议");
+    expect(plan?.content).toContain("建议开启：x、reddit");
+    expect(s.workspace["handoffs/social-draft-x.md"]).toContain("未批准不得发布");
+    expect(s.workspace["handoffs/social-draft-reddit.md"]).toContain("未批准不得发布");
+    expect((await call(`/projects/${slug}/actions`, { body: { kind: "social_post:x" } })).status).toBe(403);
+    expect((await call(`/projects/${slug}/actions`, { body: { kind: "social_post:reddit" } })).status).toBe(403);
     const calls = await outboundCalls();
-    expect(calls.some((c) => c.url.startsWith("https://api.x.com/"))).toBe(false);
+    expect(calls.some((c) => c.url.startsWith("https://api.x.com/") || c.url.startsWith("https://oauth.reddit.com/") || c.url.startsWith("https://www.reddit.com/"))).toBe(false);
   });
 
-  it("批准 D6 后调用 X API 发帖并写回项目", async () => {
+  it("CEO 关闭渠道后：不生成草稿、不推待批、动作被拒；重新开启后恢复", async () => {
+    const slug = "channel-off";
+    await approvedProject(slug);
+    // 测试通过前就关闭 Reddit：之后不会生成 Reddit 草稿，也就不推 D7 待批
+    const off = await call(`/projects/${slug}/channels`, { body: { channels: ["x"] } });
+    expect(off.status).toBe(200);
+    await waitForEngineering(slug, ["coding"]);
+    const refresh = async () => (await call(`/projects/${slug}/engineering`, { body: { op: "refresh" } })).body;
+    expect(await refresh()).toMatchObject({ status: "committed" });
+    expect(await refresh()).toMatchObject({ status: "testing" });
+    expect((await engineering(slug, { op: "record-test", verdict: "通过", note: "实测通过" })).status).toBe(200);
+    let s = await snapshot(slug);
+    expect(s.project.socialChannels).toEqual(["x"]);
+    expect(draftText(s.social.drafts.x)).toBeTruthy();
+    expect(s.social.drafts.reddit).toBeUndefined();
+    expect(s.pending).toContain("D6");
+    expect(s.pending).not.toContain("D7");
+    expect(s.workspace["handoffs/social-draft-reddit.md"]).toBeUndefined();
+    expect((await call(`/projects/${slug}/actions`, { body: { kind: "social_post:reddit" } })).status).toBe(403);
+    // 重新开启 Reddit：补生成草稿并重新推待批
+    const on = await call(`/projects/${slug}/channels`, { body: { channels: ["x", "reddit"] } });
+    expect(on.status).toBe(200);
+    s = await snapshot(slug);
+    expect(s.pending).toContain("D7");
+    expect(draftTitle(s.social.drafts.reddit)).toBeTruthy();
+    // 未知渠道 id 拒绝
+    expect((await call(`/projects/${slug}/channels`, { body: { channels: ["x", "nope"] } })).status).toBe(400);
+  });
+
+  it("批准 D6 后调用 X API 发帖并写回项目；D7 互不影响（逐渠道门禁）", async () => {
     const slug = "tweet-ok";
     await readyForPublicDeploy(slug);
-    expect((await snapshot(slug)).social.tweetDraft?.text).toBeTruthy();
+    expect(draftText((await snapshot(slug)).social.drafts.x)).toBeTruthy();
     expect((await decide(slug, { id: "D6", outcome: "批准", note: "同意发这条推特" })).status).toBe(200);
     let s = await snapshot(slug);
-    for (let i = 0; i < 50 && s.executions.social_post.status !== "succeeded" && s.executions.social_post.status !== "failed"; i++) {
+    for (let i = 0; i < 50 && s.executions["social_post:x"].status !== "succeeded" && s.executions["social_post:x"].status !== "failed"; i++) {
       await new Promise((r) => setTimeout(r, 100));
       s = await snapshot(slug);
     }
-    expect(s.executions.social_post).toMatchObject({ status: "succeeded", executed: true });
-    expect(s.executions.social_post.url).toContain("https://x.com/i/web/status/");
+    expect(s.executions["social_post:x"]).toMatchObject({ status: "succeeded", executed: true });
+    expect(s.executions["social_post:x"].url).toContain("https://x.com/i/web/status/");
+    // D6 只批准了推特；Reddit 仍是待批，动作被拒
+    expect(s.pending).toContain("D7");
+    expect((await call(`/projects/${slug}/actions`, { body: { kind: "social_post:reddit" } })).status).toBe(403);
     const calls = await outboundCalls();
     expect(calls.some((c) => c.method === "POST" && c.url === "https://api.x.com/2/tweets" && c.auth === "Bearer test-x-token")).toBe(true);
+    expect(calls.some((c) => c.url.startsWith("https://oauth.reddit.com/"))).toBe(false);
+  });
+
+  it("批准 D7 后调用 Reddit API 发帖并写回项目", async () => {
+    const slug = "reddit-ok";
+    await readyForPublicDeploy(slug);
+    expect((await decide(slug, { id: "D7", outcome: "批准", note: "同意发这条 Reddit" })).status).toBe(200);
+    let s = await snapshot(slug);
+    for (let i = 0; i < 50 && s.executions["social_post:reddit"].status !== "succeeded" && s.executions["social_post:reddit"].status !== "failed"; i++) {
+      await new Promise((r) => setTimeout(r, 100));
+      s = await snapshot(slug);
+    }
+    expect(s.executions["social_post:reddit"]).toMatchObject({ status: "succeeded", executed: true });
+    expect(s.executions["social_post:reddit"].url).toContain("https://www.reddit.com/");
+    const calls = await outboundCalls();
+    const token = calls.find((c) => c.method === "POST" && c.url === "https://www.reddit.com/api/v1/access_token");
+    expect(token).toBeTruthy();
+    expect(token!.auth).toContain("Basic ");
+    const submit = calls.find((c) => c.method === "POST" && c.url === "https://oauth.reddit.com/api/submit");
+    expect(submit).toBeTruthy();
+    expect(String(submit!.body)).toContain("sr=CryptoCurrency");
+    expect(String(submit!.body)).toContain("kind=self");
+    // 项目隔离：另一个项目没批准 D7，动作仍被拒
+    await readyForPublicDeploy("reddit-other");
+    expect((await call(`/projects/reddit-other/actions`, { body: { kind: "social_post:reddit" } })).status).toBe(403);
   });
 
   it("发帖失败后回炉 Planner，重试到上限后升级 CEO", async () => {
@@ -698,11 +783,11 @@ describe("推特发帖门禁", () => {
     let s = await snapshot(slug);
     for (let i = 0; i < 80; i++) {
       s = await snapshot(slug);
-      if (s.project.job !== "running" && (s.executions.social_post.retries ?? 0) >= 3 && s.harness.plan.kind === "wait-ceo") break;
+      if (s.project.job !== "running" && (s.executions["social_post:x"].retries ?? 0) >= 3 && s.harness.plan.kind === "wait-ceo") break;
       await new Promise((r) => setTimeout(r, 100));
     }
-    expect(s.executions.social_post.status).toBe("failed");
-    expect(s.executions.social_post.retries).toBe(3);
+    expect(s.executions["social_post:x"].status).toBe("failed");
+    expect(s.executions["social_post:x"].retries).toBe(3);
     expect(s.project.lastError).toContain("推特发帖失败");
     expect(s.plannerHistory.some((h) => (h.why + h.nextAction + h.progress).includes("失败"))).toBe(true);
     expect(s.harness.plan.kind).toBe("wait-ceo");
@@ -840,8 +925,8 @@ describe("Telegram 群聊与门禁批准", () => {
     expect(after.length).toBe(3);
     const buttons2 = after[2].reply_markup!.inline_keyboard[0].map((b) => b.callback_data);
     expect(buttons2).not.toContain(`approve:${slug}:D2`);
-    // D2 批准后进入 operate 阶段，此时门禁只待批 D6（和 console 拍板区一致）
-    expect(buttons2).toEqual([`approve:${slug}:D6`]);
+    // D2 批准后进入 operate 阶段，此时门禁只待批社媒渠道（D6/D7，和 console 拍板区一致）
+    expect(buttons2).toEqual([`approve:${slug}:D6`, `approve:${slug}:D7`]);
   });
 
   it("CEO 配好令牌后可注册 webhook；setup 需要 CEO 令牌", async () => {

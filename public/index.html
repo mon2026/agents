@@ -129,14 +129,14 @@
     </div>
 
     <div class="card">
-      <h2>推特发帖草稿</h2>
-      <p class="muted">市场与社交媒体运营用模型生成草稿。CEO 批准 D6 后才会调用 X API 发帖。未批准不能发帖。</p>
-      <div data-f="tweet-draft"></div>
+      <h2>社媒发帖渠道</h2>
+      <p class="muted">每个项目单独开启发帖渠道；市场与社交媒体运营在市场计划里给出建议（默认），CEO 可在这里调整。测试通过后只对已开启渠道生成草稿；每个渠道单独门禁（D6 起）、单独批准、单独执行。未批准不能发帖。</p>
+      <div data-f="social-channels" class="harness"></div>
     </div>
 
     <div class="card">
       <h2>对外动作门禁</h2>
-      <p class="muted">CEO 批准后，系统会真正执行对应动作：D2 公开部署到本项目 Worker，D3 在预算内投放，D4 在价格边界内对外报价，D6 在推特发帖。未批准不能执行。缺账号或接口时会明确失败，并写回项目记录。</p>
+      <p class="muted">CEO 批准后，系统会真正执行对应动作：D2 公开部署到本项目 Worker，D3 在预算内投放，D4 在价格边界内对外报价，社媒按渠道逐个批准后发帖。未批准不能执行。缺账号或接口时会明确失败，并写回项目记录。</p>
       <div class="actions" data-f="actions"></div>
       <p class="muted" data-f="action-msg"></p>
       <ul class="facts" data-f="executions"></ul>

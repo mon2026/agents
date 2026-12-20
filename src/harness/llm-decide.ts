@@ -102,7 +102,7 @@ function ruleDecision(input: PlannerInput, ctx: { name: string; idea: string; jo
 }
 
 function plannerContext(input: PlannerInput, ctx: { name: string; idea: string; job?: string; jobLabel?: string | null }): string {
-  const pending = pendingCeoDecisions(input.stage, input.present, input.decisions, pendingContext(input.engineering, input.testVerdict, Boolean(input.tweetDraft?.text)));
+  const pending = pendingCeoDecisions(input.stage, input.present, input.decisions, pendingContext(input.engineering, input.testVerdict, input.socialChannels ?? undefined));
   const legal = legalPlans(input).map((plan, i) => `${i + 1}. ${planLabel(plan)}`);
   const eng = input.engineering;
   return [
@@ -222,7 +222,7 @@ function executionContext(input: PlannerInput): string {
 }
 
 function pendingNotice(project: ProjectState, input: PlannerInput): string {
-  const pending = pendingCeoDecisions(project.stage, input.present, input.decisions, pendingContext(input.engineering, input.testVerdict, Boolean(input.tweetDraft?.text)));
+  const pending = pendingCeoDecisions(project.stage, input.present, input.decisions, pendingContext(input.engineering, input.testVerdict, input.socialChannels ?? undefined));
   if (!pending.length) return "";
   const titles = pending.map((id) => `${id} ${DECISION_TITLES[id as DecisionId] ?? ""}`.trim());
   return `待你批准：${titles.join("、")}。请在「等待 CEO 拍板」点批准，对话不能代替门禁。`;
@@ -239,7 +239,7 @@ export async function composeMainReply(
   fetcher: typeof fetch = fetch,
 ): Promise<{ text: string; source: DecisionSource; model: string | null }> {
   const fallback = replyToCeo(project, input, ceoText);
-  const pending = pendingCeoDecisions(project.stage, input.present, input.decisions, pendingContext(input.engineering, input.testVerdict, Boolean(input.tweetDraft?.text)));
+  const pending = pendingCeoDecisions(project.stage, input.present, input.decisions, pendingContext(input.engineering, input.testVerdict, input.socialChannels ?? undefined));
   const eng = input.engineering;
   const recent = history
     .slice(-8)

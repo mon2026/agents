@@ -13,7 +13,7 @@ CEO ⇄ Main（只沟通、汇报、在门禁处停下）
 阶段门禁不变：
 
 ```text
-intake → feasibility →（CEO 决定 D1）→ build → ceo-external →（CEO 决定 D2/D3/D4/D6）→ operate
+intake → feasibility →（CEO 决定 D1）→ build → ceo-external →（CEO 决定 D2/D3/D4/D6/D7）→ operate
                           └ 不做 / D5 停止 → stopped
 ```
 
@@ -29,7 +29,7 @@ intake → feasibility →（CEO 决定 D1）→ build → ceo-external →（CE
 | feasibility | 市场与竞品调研；竞品监控名单与节奏、监控基线；可行性备忘录 | 竞品调研、竞品长期监控、产品经理 |
 | 门禁 D1 | CEO 在控制台决定：做 / 不做 / 改方向 / 只验证先不开发 | CEO（Main 停下等待） |
 | build（D1=做 之后） | 需求与验收；研发计划与交付说明；测试计划与报告；发布检查单、环境与回滚；投放计划、素材草稿、预算申请；销售手册、演示脚本、报价草稿、线索表；首份竞品周报；市场与社交媒体计划、内容草稿 | 产品经理、研发、测试、运维、推广投放、销售、竞品长期监控、市场与社交媒体运营 |
-| 门禁 D2/D3/D4/D6 | CEO 分别决定：是否公开上线、是否花钱投放、是否对外报价收款、是否在推特发帖 | CEO（Main 停下等待） |
+| 门禁 D2/D3/D4/D6/D7 | CEO 分别决定：是否公开上线、是否花钱投放、是否对外报价收款、是否在推特（X）发帖、是否在 Reddit 发帖（社媒渠道来自可插拔注册表，加渠道自动扩展） | CEO（Main 停下等待） |
 
 - **Main** 只和 CEO 沟通：用自己的系统提示词理解 CEO 的话，结合项目状态和待批准事项作答。不派工、不写交接物。门禁决定仍由代码校验并记录，回复文案由模型生成。
 - **Planner** 根据需求、目标、当前进展、交接物状态和门禁状态，用模型决定下一步找哪个 worker，并写出推理。提示词列出合法 `kind` 枚举和示例 JSON。模型若把阶段名或角色名误写成 `kind`，代码会归一到当前合法选项；仍对不上就重试一次，只有重试仍失败才回退到规则。
@@ -81,9 +81,10 @@ build 阶段草稿齐（含需求与验收、研发计划）
 - **公开上线**：需要 D2「批准」，且测试结论为「通过」。
 - **花钱投放**：需要 D3「批准」，且批准时必须写预算上限。
 - **对外报价收款**：需要 D4「批准」，且批准时必须写价格或折扣边界。
-- **推特发帖**：需要 D6「批准」，且测试结论为「通过」。批准前只生成草稿，不调用 X API。D5 仍只用于研发多次失败后的继续、转向或停止。
+- **社媒发帖（多渠道可插拔）**：渠道来自注册表 `src/external/social-channels.ts`（首批 X=推特 D6、Reddit D7）。每个渠道的发帖是独立对外动作：需要对应门禁「批准」，且测试结论为「通过」。批准前只生成草稿，不调用任何 API；未开启的渠道不生成草稿、不推待批。D5 仍只用于研发多次失败后的继续、转向或停止。
+- **项目级渠道开启**：市场与社交媒体运营写市场计划时根据项目特点建议开启哪些渠道（LLM 决策，理由写进交接物），作为项目默认；CEO 可在控制台「社媒发帖渠道」卡片里逐渠道开/关（`POST /api/projects/:slug/channels`）。
 - 每个决定都必须写 CEO 原文；没有原文视为未批准。同一编号以最后一次决定为准，历史全部保留。
-- **批准后真正执行。** D2 批准后公开部署本项目 Worker；D3 批准后在预算内投放；D4 批准后在价格边界内对外报价；D6 批准后调用 X API v2 `POST /2/tweets` 发帖。未批准一律拒绝。缺 Cloudflare、广告、发信、收款账号或 `X_ACCESS_TOKEN` 时明确失败，并把结果写回项目记录和控制台，不会假装已执行。
+- **批准后真正执行。** D2 批准后公开部署本项目 Worker；D3 批准后在预算内投放；D4 批准后在价格边界内对外报价；社媒渠道批准后逐渠道调用对应 API（X：`POST /2/tweets`；Reddit：`POST /api/submit` 发文本帖）。未批准一律拒绝。缺 Cloudflare、广告、发信、收款账号或社媒渠道凭据时明确失败，并把结果写回项目记录和控制台，不会假装已执行。
 - 所有 `/api` 接口都要 CEO 令牌（`CEO_TOKEN`）；Agents SDK 默认的 `/agents/*` WebSocket 路由不对外暴露，客户端不能直接改 Agent 状态。
 
 ## 本地运行
@@ -138,6 +139,7 @@ npm run check       # 类型检查 + 测试 + wrangler deploy --dry-run（只打
 | `STRIPE_SECRET_KEY` 或 `PAYMENT_API_URL`、`PAYMENT_API_TOKEN` | 密钥 / 变量，可选 | D4 批准后的收款通道 |
 | `QUOTE_RECIPIENT` | 变量，可选 | 默认报价对象邮箱。没有真实客户时系统不会编造 |
 | `X_ACCESS_TOKEN` | 密钥，可选 | D6 批准后发推。在 [developer.x.com](https://developer.x.com) 创建应用，签发带 `tweet.write` 的用户访问令牌，再写入 Cloudflare dashboard 里 Worker `virtual-software-company` 的 secret。缺这项时发帖失败并写明要配这个名字 |
+| `REDDIT_CLIENT_ID`、`REDDIT_CLIENT_SECRET`、`REDDIT_USERNAME`、`REDDIT_PASSWORD` | 密钥，可选 | D7 批准后在 Reddit 发帖。在 [reddit.com/prefs/apps](https://www.reddit.com/prefs/apps) 创建 **script** 应用后，把 client id、secret 和发帖账号的用户名、密码写入 Worker secret。四项要配齐，缺任何一项都明确失败 |
 | `TELEGRAM_BOT_TOKEN` | 密钥，可选 | CEO Telegram 群通知和一键批准。在 Telegram 找 [@BotFather](https://t.me/BotFather) 发 `/newbot` 创建机器人，把令牌写入 Worker secret，再调用一次 `POST /api/telegram/setup` 注册 webhook |
 | `TELEGRAM_CHAT_ID` | 密钥，可选 | 绑定的 CEO 群 chat id。**已设置时以它为准**，`/bind` 不能换绑；不填时在群里发 `/bind` 首次绑定，之后 CEO 可在新群 `/bind` 换绑 |
 | `TELEGRAM_WEBHOOK_SECRET` | 密钥，可选 | webhook 校验用的 secret_token。不填时复用 `CEO_TOKEN` |
@@ -167,7 +169,25 @@ npm run check       # 类型检查 + 测试 + wrangler deploy --dry-run（只打
 - `TELEGRAM_CHAT_ID` secret **已设置**：以 secret 为准，`/bind` 不能换绑；要换群请更新该 secret。
 - `/start` 只打招呼，不改变绑定（避免 CEO 打开机器人私聊时被自动 `/start` 意外换绑）。
 
-之后：CEO 在绑定群发消息会走 Main（LLM）并回复到群里（默认路由到最近更新的项目，`@slug 消息` 指定项目）；新的待批事项（D1–D6）会推送到群里并带「批准」按钮，点按钮走和 console 一键拍板完全相同的门禁路径，审计记录「Telegram 一键批准」；其他群和非 CEO 用户一律忽略。未批准不执行任何对外动作，LLM 不能绕过门禁。
+之后：CEO 在绑定群发消息会走 Main（LLM）并回复到群里（默认路由到最近更新的项目，`@slug 消息` 指定项目）；新的待批事项（D1 起的全部编号，含各社媒渠道门禁）会推送到群里并带「批准」按钮，点按钮走和 console 一键拍板完全相同的门禁路径，审计记录「Telegram 一键批准」；其他群和非 CEO 用户一律忽略。未批准不执行任何对外动作，LLM 不能绕过门禁。
+
+### 社媒发帖渠道（可插拔注册表）
+
+渠道注册表在 `src/external/social-channels.ts`，类似 harness 的 worker 注册表：每个渠道一条定义（id、名称、决策编号、凭据检查、草稿写作要求、发帖函数、CEO 配置指引）。首批两个渠道：X（推特，D6）和 Reddit（D7）。**加新渠道（如 Telegram 频道）只需在注册表里加一条定义**，门禁、待批推送、健康检查和控制台展示自动生效。
+
+- **项目级开启**：每个项目记录开启的渠道。市场与社交媒体运营写市场计划时根据项目特点建议开启哪些渠道（LLM 决策，理由写进交接物「社媒发帖渠道建议」），作为默认；CEO 可在控制台「社媒发帖渠道」卡片逐渠道开/关。
+- **按渠道生成草稿**：只对已开启的渠道生成草稿，每渠道适配各自文风（X 短文 280 字内；Reddit 文本帖：标题 + 正文 + 目标版面）。未开启的渠道不生成草稿、不推待批。
+- **逐渠道门禁**：每个渠道一个独立决定（X=D6、Reddit=D7），CEO 逐渠道批准、逐渠道执行，审计记录渠道；未批准不执行，LLM 不能绕过。测试未通过时不能批准任何社媒发帖。
+- **健康检查**：`/api/health` 的 `socialChannels` 数组按渠道显示 configured，控制台健康栏逐渠道加徽章。
+
+#### 可选：Reddit 凭据
+
+1. 用发帖账号登录 [reddit.com/prefs/apps](https://www.reddit.com/prefs/apps)，点「create another app...」，类型选 **script**，名字随意，redirect URI 填 `https://example.com`（script 应用不会用到）。
+2. 创建后记下应用页面的 client id（应用名下方那串字符）和 secret。
+3. 在 Cloudflare dashboard 里 Worker `virtual-software-company` 的 Settings → Variables and Secrets 添加四个 secret：`REDDIT_CLIENT_ID`、`REDDIT_CLIENT_SECRET`、`REDDIT_USERNAME`、`REDDIT_PASSWORD`（发帖账号的用户名和密码）。
+4. 健康检查 `socialChannels` 里 Reddit 显示 `configured: true`（控制台健康栏「Reddit：已配置」）。
+
+之后：项目测试通过后市场运营对已开启 Reddit 的项目生成文本帖草稿（标题、正文、目标版面，币圈社区优先）；CEO 批准 D7 后调用 Reddit API 真实发帖；缺凭据时明确失败并写明要配哪四个 secret。
 
 ## 接口
 
@@ -175,7 +195,7 @@ npm run check       # 类型检查 + 测试 + wrangler deploy --dry-run（只打
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| GET | `/api/health` | 运行模式，以及 Notion、DeepSeek、Cursor、GitHub、公开部署、投放、报价收款、推特发帖、Telegram 是否已配置（只给是否，不给值） |
+| GET | `/api/health` | 运行模式，以及 Notion、DeepSeek、Cursor、GitHub、公开部署、投放、报价收款、Telegram 是否已配置；`socialChannels` 数组按渠道显示社媒配置（只给是否，不给值） |
 | GET | `/api/projects` | 项目列表 |
 | POST | `/api/projects` | 提交想法 `{name, idea, slug?}` |
 | GET | `/api/projects/:slug` | 项目状态、交接物、决定、审计、门禁状态，Main / Planner / 各 worker 分工，以及 Main 对话、Planner 决策过程和 worker 调用记录 |
@@ -183,7 +203,8 @@ npm run check       # 类型检查 + 测试 + wrangler deploy --dry-run（只打
 | GET | `/api/projects/:slug/export` | 按工作副本目录结构导出全部 Markdown，可复制到资料库 `docs/company/projects/<slug>/` |
 | POST | `/api/projects/:slug/decisions` | CEO 决定。一键批准 `{id, oneClick: true}`，原文记为「控制台一键批准」。拒绝或其他结论仍要 `{id, outcome, note, limit?, confirm: slug}` |
 | POST | `/api/projects/:slug/regenerate` | 重做某阶段交接物 `{stage, keys?}`，同样受门禁约束 |
-| POST | `/api/projects/:slug/actions` | 执行对外动作 `{kind, note?, recipient?, amount?}`；未批准返回 403，批准后真正执行，失败时说明原因 |
+| POST | `/api/projects/:slug/actions` | 执行对外动作 `{kind, note?, recipient?, amount?}`；社媒发帖的 kind 是 `social_post:<渠道 id>`（如 `social_post:x`、`social_post:reddit`）。未批准返回 403，批准后真正执行，失败时说明原因 |
+| POST | `/api/projects/:slug/channels` | CEO 调整本项目的社媒发帖渠道 `{channels: ["x", "reddit"]}`；开启后自动补生成草稿并推待批，关闭后不再生成草稿、不推待批 |
 | POST | `/api/projects/:slug/engineering` | 研发流水线：`{op: "start", confirm, repoUrl?, repoName?}` 启动或重试；`{op: "refresh"}` 立即同步 Cursor 进度和 PR 的 CI；`{op: "record-test", confirm, verdict: "通过"|"不通过", note}` 测试岗登记结论（不通过即退回研发）；`{op: "record-deploy", confirm, url, note?}` 登记内部预览地址；`{op: "record-production", confirm, note}` 登记公开上线后的生产问题并退回研发 |
 | POST | `/api/telegram/webhook` | Telegram 更新回调。用 setWebhook 的 `secret_token`（`X-Telegram-Bot-Api-Secret-Token` 头）验证，不走 CEO 令牌。CEO 群消息走 Main 并回复群里；「批准」按钮走和 console 一键拍板完全相同的门禁 |
 | POST | `/api/telegram/setup` | CEO 令牌。配好 `TELEGRAM_BOT_TOKEN` 后调用一次，向 Telegram 注册 webhook |

@@ -1,7 +1,13 @@
 import { getAgentByName } from "agents";
 import { withAssetContentType } from "./assets";
-import { DECISION_OUTCOMES, EXTERNAL_ACTION_DECISION, type DecisionId, type ExternalActionKind } from "./domain/types";
+import {
+  DECISION_OUTCOMES,
+  isExternalActionKind,
+  type DecisionId,
+  type ExternalActionKind,
+} from "./domain/types";
 import { channelStatus } from "./external";
+import { socialChannelStatus } from "./external/social-channels";
 import { ServiceError } from "./engineering";
 import { notionEnabled } from "./notion";
 import { handleTelegramWebhook, telegramWebhookSecret } from "./telegram-webhook";
@@ -92,6 +98,7 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
       cursorConfigured: Boolean(env.CURSOR_API_KEY),
       githubConfigured: Boolean(env.GITHUB_TOKEN),
       ...channelStatus(env),
+      socialChannels: socialChannelStatus(env),
     });
   }
 
@@ -182,8 +189,8 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
   }
 
   if (action === "actions") {
-    const kind = str(body.kind) as ExternalActionKind;
-    if (!(kind in EXTERNAL_ACTION_DECISION)) return error(400, "未知的对外动作");
+    const kind = str(body.kind);
+    if (!isExternalActionKind(kind)) return error(400, "未知的对外动作");
     return fromResult(
       await stub.requestExternalAction({
         kind,
@@ -192,6 +199,12 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
         amount: str(body.amount).slice(0, 50),
       }),
     );
+  }
+
+  if (action === "channels") {
+    const channels = Array.isArray(body.channels) ? body.channels.filter((c): c is string => typeof c === "string") : null;
+    if (!channels) return error(400, "channels 必须是渠道 id 数组");
+    return fromResult(await stub.setSocialChannels({ channels }));
   }
 
   if (action === "messages") {
