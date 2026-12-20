@@ -304,6 +304,60 @@ describe("对外动作失败后 Planner 回炉", () => {
     }
   });
 
+  const failedTweet = (lastError: string) => ({
+    kind: "social_post" as const,
+    status: "failed" as const,
+    executed: false,
+    message: lastError,
+    url: null,
+    at: "",
+    retries: 3,
+    lastError,
+    action: "在推特发帖",
+  });
+  const withD6 = [
+    ...approved.decisions,
+    { id: "D6" as const, outcome: "批准", note: "同意发帖", decidedAt: "", recordedBy: "ceo-console" as const },
+  ];
+
+  it("推特 402 额度不足升级 CEO 时提示充值，不再误导配置令牌", () => {
+    const plan = planNext(
+      input({
+        ...approved,
+        decisions: withD6,
+        executions: {
+          social_post: failedTweet("推特发帖失败：X API 额度不足：X 已改为预付 credits 计费，请到 console.x.com 充值后重试"),
+        },
+      }),
+    );
+    expect(plan.kind).toBe("wait-ceo");
+    if (plan.kind === "wait-ceo") {
+      expect(plan.report).toContain("额度不足");
+      expect(plan.report).toContain("充值");
+      expect(plan.report).toContain("已重试 3/3");
+      expect(plan.report).not.toContain("配置 secret X_ACCESS_TOKEN");
+    }
+  });
+
+  it("缺少 X_ACCESS_TOKEN 失败时仍提示配置令牌", () => {
+    const plan = planNext(
+      input({
+        ...approved,
+        decisions: withD6,
+        executions: {
+          social_post: failedTweet(
+            "推特发帖失败：缺少 X_ACCESS_TOKEN（X API v2 用户访问令牌，需 tweet.write；在 https://developer.x.com 申请后写入 Cloudflare Worker secret）。没有接通这些账号或接口，系统不会假装已经执行。",
+          ),
+        },
+      }),
+    );
+    expect(plan.kind).toBe("wait-ceo");
+    if (plan.kind === "wait-ceo") {
+      expect(plan.report).toContain("缺少 X_ACCESS_TOKEN");
+      expect(plan.report).toContain("配置 secret X_ACCESS_TOKEN");
+    }
+  });
+
   it("Main 回复包含对外动作失败原因和重试次数", () => {
     const project = {
       slug: "alert",

@@ -54,14 +54,18 @@ function failedApprovedExternal(input: PlannerInput): ExternalExecution | null {
 }
 
 function ceoHelpForExternal(reason: string): string {
+  // 特定凭据/计费问题放前面：缺令牌的报错文案里也含「Cloudflare Worker secret」字样，先匹配通用分支会给出错误指引。
+  if (/缺少 X_ACCESS_TOKEN/.test(reason)) {
+    return "请在 Cloudflare dashboard 为 virtual-software-company 配置 secret X_ACCESS_TOKEN。令牌在 https://developer.x.com 申请，需要 tweet.write。配好后告诉 Main 是否重试。";
+  }
+  if (/额度不足/.test(reason)) {
+    return "请按失败原因里的地址充值 X API credits，然后告诉 Main 是否重试。";
+  }
   if (/404|工作流|workflow|写权限|没有写权限/.test(reason)) {
     return "请确认 GITHUB_TOKEN 能写项目记录的仓库，并检查 Cloudflare 部署权限。修好后在门禁里让系统重试，或说明下一步。";
   }
   if (/CLOUDFLARE|Cloudflare|Worker/.test(reason)) {
     return "请检查 Cloudflare 账号、Worker 名称和部署权限，然后告诉 Main 是否重试。";
-  }
-  if (/X_ACCESS_TOKEN|推特|X API/.test(reason)) {
-    return "请在 Cloudflare dashboard 为 virtual-software-company 配置 secret X_ACCESS_TOKEN。令牌在 https://developer.x.com 申请，需要 tweet.write。配好后告诉 Main 是否重试。";
   }
   return "请根据失败原因补齐权限或配置，然后告诉 Main 是否重试。";
 }
