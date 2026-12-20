@@ -14,6 +14,18 @@ export class CompanyAgent extends Agent<Env> {
       updated_at TEXT NOT NULL
     )`;
     this.sql`CREATE TABLE IF NOT EXISTS repos (url TEXT PRIMARY KEY, slug TEXT NOT NULL)`;
+    this.sql`CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)`;
+  }
+
+  /** 读取登记处的配置项（例如 Telegram 绑定的群）。 */
+  async getSetting(key: string): Promise<string | null> {
+    const rows = this.sql<{ value: string }>`SELECT value FROM settings WHERE key = ${key}`;
+    return rows[0]?.value ?? null;
+  }
+
+  async setSetting(key: string, value: string): Promise<void> {
+    this.sql`INSERT INTO settings (key, value) VALUES (${key}, ${value})
+      ON CONFLICT(key) DO UPDATE SET value = excluded.value`;
   }
 
   /** 一个产品仓库只属于一个项目；同一项目重复认领返回 true。 */

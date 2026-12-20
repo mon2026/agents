@@ -138,6 +138,9 @@ npm run check       # 类型检查 + 测试 + wrangler deploy --dry-run（只打
 | `STRIPE_SECRET_KEY` 或 `PAYMENT_API_URL`、`PAYMENT_API_TOKEN` | 密钥 / 变量，可选 | D4 批准后的收款通道 |
 | `QUOTE_RECIPIENT` | 变量，可选 | 默认报价对象邮箱。没有真实客户时系统不会编造 |
 | `X_ACCESS_TOKEN` | 密钥，可选 | D6 批准后发推。在 [developer.x.com](https://developer.x.com) 创建应用，签发带 `tweet.write` 的用户访问令牌，再写入 Cloudflare dashboard 里 Worker `virtual-software-company` 的 secret。缺这项时发帖失败并写明要配这个名字 |
+| `TELEGRAM_BOT_TOKEN` | 密钥，可选 | CEO Telegram 群通知和一键批准。在 Telegram 找 [@BotFather](https://t.me/BotFather) 发 `/newbot` 创建机器人，把令牌写入 Worker secret，再调用一次 `POST /api/telegram/setup` 注册 webhook |
+| `TELEGRAM_CHAT_ID` | 密钥，可选 | 绑定的 CEO 群 chat id。不填时在群里发 `/bind` 首次绑定 |
+| `TELEGRAM_WEBHOOK_SECRET` | 密钥，可选 | webhook 校验用的 secret_token。不填时复用 `CEO_TOKEN` |
 | `CURSOR_MODEL`、`DEEPSEEK_MODEL` | 变量，可选 | 覆盖默认模型 |
 | `NOTION_PARENT_PAGE_ID` | 变量 | Notion「虚拟软件公司」总页 ID，默认已填 `43b5ada3efdd817d8954f6332238820e` |
 
@@ -150,13 +153,23 @@ npm run check       # 类型检查 + 测试 + wrangler deploy --dry-run（只打
 
 配置后，每个想法第一次产出交接物时会在总页下建立「想法名称（slug）」项目页，每份交接物和「CEO 决定记录」作为它的子页面；交接物重做时归档旧页、写入新页。Notion 出错只写审计记录，不影响项目推进。
 
+### 可选：Telegram 群通知与一键批准
+
+1. 在 Telegram 找 [@BotFather](https://t.me/BotFather) 发 `/newbot`，按提示起名，拿到机器人令牌。
+2. 把机器人拉进 CEO 群（或直接和机器人私聊）。
+3. 在 Cloudflare dashboard 里 Worker `virtual-software-company` 的 Settings → Variables and Secrets 添加 secret `TELEGRAM_BOT_TOKEN`。
+4. 用 CEO 令牌调用一次 `POST /api/telegram/setup` 注册 webhook（secret_token 默认复用 `CEO_TOKEN`，也可用 `TELEGRAM_WEBHOOK_SECRET` 单独指定）。
+5. 在群里发 `/bind` 绑定本群和 CEO 用户（也可用 `TELEGRAM_CHAT_ID` secret 直接指定群）。
+
+之后：CEO 在群里发消息会走 Main（LLM）并回复到群里（默认路由到最近更新的项目，`@slug 消息` 指定项目）；新的待批事项（D1–D6）会推送到群里并带「批准」按钮，点按钮走和 console 一键拍板完全相同的门禁路径，审计记录「Telegram 一键批准」；其他群和非 CEO 用户一律忽略。未批准不执行任何对外动作，LLM 不能绕过门禁。
+
 ## 接口
 
-所有接口（除 `/api/health`）都要 `Authorization: Bearer <CEO_TOKEN>`。
+所有接口（除 `/api/health` 和 `/api/telegram/webhook`）都要 `Authorization: Bearer <CEO_TOKEN>`。
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| GET | `/api/health` | 运行模式，以及 Notion、DeepSeek、Cursor、GitHub、公开部署、投放、报价收款、推特发帖是否已配置（只给是否，不给值） |
+| GET | `/api/health` | 运行模式，以及 Notion、DeepSeek、Cursor、GitHub、公开部署、投放、报价收款、推特发帖、Telegram 是否已配置（只给是否，不给值） |
 | GET | `/api/projects` | 项目列表 |
 | POST | `/api/projects` | 提交想法 `{name, idea, slug?}` |
 | GET | `/api/projects/:slug` | 项目状态、交接物、决定、审计、门禁状态，Main / Planner / 各 worker 分工，以及 Main 对话、Planner 决策过程和 worker 调用记录 |
@@ -166,6 +179,8 @@ npm run check       # 类型检查 + 测试 + wrangler deploy --dry-run（只打
 | POST | `/api/projects/:slug/regenerate` | 重做某阶段交接物 `{stage, keys?}`，同样受门禁约束 |
 | POST | `/api/projects/:slug/actions` | 执行对外动作 `{kind, note?, recipient?, amount?}`；未批准返回 403，批准后真正执行，失败时说明原因 |
 | POST | `/api/projects/:slug/engineering` | 研发流水线：`{op: "start", confirm, repoUrl?, repoName?}` 启动或重试；`{op: "refresh"}` 立即同步 Cursor 进度和 PR 的 CI；`{op: "record-test", confirm, verdict: "通过"|"不通过", note}` 测试岗登记结论（不通过即退回研发）；`{op: "record-deploy", confirm, url, note?}` 登记内部预览地址；`{op: "record-production", confirm, note}` 登记公开上线后的生产问题并退回研发 |
+| POST | `/api/telegram/webhook` | Telegram 更新回调。用 setWebhook 的 `secret_token`（`X-Telegram-Bot-Api-Secret-Token` 头）验证，不走 CEO 令牌。CEO 群消息走 Main 并回复群里；「批准」按钮走和 console 一键拍板完全相同的门禁 |
+| POST | `/api/telegram/setup` | CEO 令牌。配好 `TELEGRAM_BOT_TOKEN` 后调用一次，向 Telegram 注册 webhook |
 
 ## 代码结构
 

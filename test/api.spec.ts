@@ -1,6 +1,7 @@
 import { exports } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import { handoffsForStage } from "../src/domain/catalog";
+import { handleTelegramWebhook } from "../src/telegram-webhook";
 import type { ProjectSnapshot } from "../src/agents/project";
 
 const TOKEN = "test-ceo-token";
@@ -707,5 +708,151 @@ describe("推特发帖门禁", () => {
     expect(s.harness.plan.kind).toBe("wait-ceo");
     const talk = await call(`/projects/${slug}/messages`, { body: { text: "推特发出去了吗" } });
     expect(String(talk.body.reply ?? "")).toMatch(/失败/);
+  });
+});
+
+describe("Telegram 群聊与门禁批准", () => {
+  const tgUpdate = (update: Record<string, unknown>, secret = TOKEN) =>
+    exports.default.fetch(`${BASE}/api/telegram/webhook`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Telegram-Bot-Api-Secret-Token": secret },
+      body: JSON.stringify(update),
+    });
+
+  const tgMessage = (updateId: number, chatId: number, fromId: number, text: string) => ({
+    update_id: updateId,
+    message: { message_id: updateId, chat: { id: chatId }, from: { id: fromId }, text },
+  });
+
+  const tgCallback = (updateId: number, chatId: number, fromId: number, data: string) => ({
+    update_id: updateId,
+    callback_query: { id: `cq-${updateId}`, from: { id: fromId }, message: { message_id: updateId, chat: { id: chatId } }, data },
+  });
+
+  type SentMessage = { chat_id: number; text: string; reply_markup?: { inline_keyboard: { text: string; callback_data: string }[][] } };
+  const sentMessages = async (slug?: string): Promise<SentMessage[]> => {
+    const calls = await outboundCalls();
+    return calls
+      .filter((c) => c.method === "POST" && c.url.includes("api.telegram.org/") && c.url.endsWith("/sendMessage"))
+      .map((c) => c.body as unknown as SentMessage)
+      .filter((b) => !slug || b.text.includes(slug));
+  };
+
+  it("webhook 校验 secret_token；未配置机器人令牌时明确说明要配什么", async () => {
+    const update = tgMessage(9001, -100999, 42, "hi");
+    expect(
+      (
+        await exports.default.fetch(`${BASE}/api/telegram/webhook`, {
+          method: "POST",
+          body: "{}",
+        })
+      ).status,
+    ).toBe(401);
+    expect((await tgUpdate(update, "wrong-secret")).status).toBe(401);
+    expect((await tgUpdate(update)).status).toBe(200);
+    // 未配置 TELEGRAM_BOT_TOKEN：直接调 handler，凭据检查给出可操作的报错
+    const noToken = await handleTelegramWebhook(
+      new Request("https://virtual-software-company.moncici.workers.dev/api/telegram/webhook", {
+        method: "POST",
+        headers: { "X-Telegram-Bot-Api-Secret-Token": "s" },
+        body: "{}",
+      }),
+      { TELEGRAM_WEBHOOK_SECRET: "s" } as Env,
+    );
+    expect(noToken.status).toBe(503);
+    const message = await noToken.text();
+    expect(message).toContain("TELEGRAM_BOT_TOKEN");
+    expect(message).toContain("BotFather");
+    const health = await call("/health", { token: null });
+    expect(health.body.telegramConfigured).toBe(true);
+  });
+
+  it("CEO 在绑定群发消息走 Main 并回复到群里；其他群忽略", async () => {
+    expect((await tgUpdate(tgMessage(9002, -100777, 42, "/bind"))).status).toBe(200);
+    await submit("tg-chat", "Telegram 聊天");
+    await waitFor("tg-chat", "feasibility");
+    expect((await tgUpdate(tgMessage(9003, -100777, 42, "现在进展如何"))).status).toBe(200);
+    const replies = (await sentMessages()).filter((m) => m.text.includes("Main："));
+    expect(replies.at(-1)!.text).toContain("【tg-chat】Main：");
+    // 等 tg-chat 自己的 D1 待批推送落地，避免它晚到干扰「其他群忽略」的计数
+    for (let i = 0; i < 80; i++) {
+      if ((await sentMessages("（tg-chat）")).some((m) => m.text.includes("D1"))) break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    // 其他 chat 一律忽略，不回消息
+    const before = (await outboundCalls()).length;
+    expect((await tgUpdate(tgMessage(9004, -100555, 43, "旁观的群"))).status).toBe(200);
+    expect((await outboundCalls()).length).toBe(before);
+  });
+
+  it("待批事项推送到绑定群且同一批只推一次；按钮批准走和 console 相同的门禁", async () => {
+    const slug = "tg-approve";
+    // 绑定群（幂等：已绑定同一群时只是重申 CEO 用户）
+    expect((await tgUpdate(tgMessage(9099, -100777, 42, "/bind"))).status).toBe(200);
+    await readyForPublicDeploy(slug);
+    let pushes: SentMessage[] = [];
+    for (let i = 0; i < 80; i++) {
+      pushes = await sentMessages(slug);
+      if (pushes.length >= 2) break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    // 两批待批各推一条：feasibility 的 D1，测试通过后的 D2/D3/D4/D6
+    expect(pushes.length).toBe(2);
+    expect(pushes[0].text).toContain("D1 是否进入可行性之后的开发");
+    expect(pushes[0].reply_markup!.inline_keyboard[0].map((b) => b.callback_data)).toEqual([`approve:${slug}:D1`]);
+    expect(pushes[1].text).toContain("等待 CEO 批准");
+    expect(pushes[1].text).toContain("是否公开上线");
+    const buttons = pushes[1].reply_markup!.inline_keyboard[0].map((b) => b.callback_data);
+    expect(buttons).toContain(`approve:${slug}:D2`);
+    expect(buttons).toContain(`approve:${slug}:D6`);
+    // 未批准前不执行公开部署
+    expect((await snapshot(slug)).executions.public_deploy.status).toBe("idle");
+    // 同一批待批再触发一次（refresh）不重复推
+    const keyAfterPush = (await snapshot(slug)).project.telegramPendingKey;
+    expect(keyAfterPush).toBeTruthy();
+    await engineering(slug, { op: "refresh" });
+    await new Promise((r) => setTimeout(r, 400));
+    expect((await sentMessages(slug)).length).toBe(2);
+    expect((await snapshot(slug)).project.telegramPendingKey).toBe(keyAfterPush);
+    // 非绑定的 CEO 用户点按钮：拒绝，不产生决定
+    expect((await tgUpdate(tgCallback(9101, -100777, 99, `approve:${slug}:D2`))).status).toBe(200);
+    expect((await snapshot(slug)).pending).toContain("D2");
+    const answers = (await outboundCalls()).filter((c) => c.url.endsWith("/answerCallbackQuery"));
+    expect(answers.at(-1)!.body).toMatchObject({ text: "只有绑定的 CEO 能一键批准" });
+    // 绑定的 CEO 点按钮：走 decide 门禁，审计记录 Telegram 一键批准
+    expect((await tgUpdate(tgCallback(9102, -100777, 42, `approve:${slug}:D2`))).status).toBe(200);
+    const deployed = await waitForDeploy(slug, ["succeeded"]);
+    expect(deployed.decisions.at(-1)).toMatchObject({
+      id: "D2",
+      outcome: "批准",
+      note: "Telegram 一键批准",
+      recordedBy: "ceo-telegram",
+    });
+    expect(deployed.audit.some((a) => a.detail?.includes("Telegram 一键批准"))).toBe(true);
+    expect(deployed.executions.public_deploy.status).toBe("succeeded");
+    // 批准后新待批（D3/D4/D6）再推一条，不再包含 D2（确认消息没有键盘，过滤掉）
+    let after: SentMessage[] = [];
+    for (let i = 0; i < 80; i++) {
+      after = (await sentMessages(slug)).filter((m) => m.reply_markup);
+      if (after.length >= 3) break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    expect(after.length).toBe(3);
+    const buttons2 = after[2].reply_markup!.inline_keyboard[0].map((b) => b.callback_data);
+    expect(buttons2).not.toContain(`approve:${slug}:D2`);
+    // D2 批准后进入 operate 阶段，此时门禁只待批 D6（和 console 拍板区一致）
+    expect(buttons2).toEqual([`approve:${slug}:D6`]);
+  });
+
+  it("CEO 配好令牌后可注册 webhook；setup 需要 CEO 令牌", async () => {
+    expect((await call("/telegram/setup", { body: {}, token: null })).status).toBe(401);
+    const r = await call("/telegram/setup", { body: {} });
+    expect(r.status).toBe(200);
+    expect(String(r.body.webhookUrl)).toContain("/api/telegram/webhook");
+    const calls = await outboundCalls();
+    const hook = calls.find((c) => c.method === "POST" && c.url.includes("api.telegram.org/") && c.url.endsWith("/setWebhook"));
+    expect(hook).toBeTruthy();
+    expect(hook!.body).toMatchObject({ url: expect.stringContaining("/api/telegram/webhook") });
+    expect(hook!.body).toHaveProperty("secret_token");
   });
 });

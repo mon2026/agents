@@ -20,6 +20,7 @@ import { banner, renderDecisions, renderExecutions, renderReadme, renderStatus, 
 import {
   EMPTY_ENGINEERING,
   EXTERNAL_ACTION_TITLES,
+  DECISION_TITLES,
   type AuditEntry,
   type Decision,
   type EngineeringState,
@@ -67,6 +68,7 @@ import {
   type ExternalExecution,
 } from "../external";
 import { generateHandoff } from "../llm";
+import { sendTelegramMessage } from "../external/telegram";
 import { EMPTY_SOCIAL, generateTweetDraft, type SocialState } from "../social";
 import { NotionClient, notionEnabled } from "../notion";
 
@@ -143,6 +145,7 @@ const EMPTY: ProjectState = {
   currentWorker: null,
   testVerdict: "未测试",
   notionPageId: null,
+  telegramPendingKey: null,
 };
 
 /**
@@ -630,8 +633,12 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
         }
 
         this.patch({ job: "idle", jobLabel: null, currentWorker: null });
-        if (plan.kind === "wait-ceo") this.log("main", "停下来等 CEO 批准", plan.pending.join("、"));
-        else this.log("main", "向 CEO 汇报进展", plan.kind === "track" || plan.kind === "wait-worker" ? plan.activity : plan.report);
+        if (plan.kind === "wait-ceo") {
+          this.log("main", "停下来等 CEO 批准", plan.pending.join("、"));
+          await this.queue("notifyTelegramPending", {});
+        } else {
+          this.log("main", "向 CEO 汇报进展", plan.kind === "track" || plan.kind === "wait-worker" ? plan.activity : plan.report);
+        }
         this.addMessage("main", await this.mainReply());
         return;
       }
@@ -749,7 +756,7 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
         note: input.note.trim(),
         limit: input.limit?.trim() || undefined,
         decidedAt: new Date().toISOString(),
-        recordedBy: "ceo-console",
+        recordedBy: input.recordedBy ?? "ceo-console",
       };
       this.sql`INSERT INTO decisions (body) VALUES (${JSON.stringify(decision)})`;
       this.log("ceo", `决定 ${decision.id}：${decision.outcome}`, decision.note);
@@ -777,6 +784,7 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
       }
       if (notionEnabled(this.env)) await this.queue("syncDecisionsToNotion", {});
       this.addMessage("main", await this.mainReply(`我已记录决定 ${decision.id}：${decision.outcome}`));
+      await this.queue("notifyTelegramPending", {});
       return { ok: true, value: this.state };
     } catch (err) {
       return fail(err);
@@ -1192,6 +1200,7 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
     const current = this.engineering();
     if (current.status === "test-passed") {
       await this.ensureTweetDraft();
+      await this.queue("notifyTelegramPending", {});
       return { ok: true, value: this.engineering() };
     }
     if (current.status !== "coding" && current.status !== "committed") return { ok: true, value: current };
@@ -1375,6 +1384,7 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
         this.log("ops", "生产问题修复后重新公开部署", saved.productionIssue.slice(0, 300));
         await this.queue("runExternalAction", { kind: "public_deploy", note: "生产问题修复后重新公开部署", recipient: "", amount: "" });
       }
+      await this.queue("notifyTelegramPending", {});
       return { ok: true, value: saved };
     }
     this.saveEngineering({ testNote: note });
@@ -1406,7 +1416,7 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
    * 测试通过后，运维把代码部署到本项目独立 Worker 的内部预览，在这里登记地址。
    * 这不是公开上线。公开上线须测试通过且 CEO 批准 D2，批准后由系统真正部署。
    */
-  recordDeployment(input: { url: string; note?: string }): Result<EngineeringState> {
+  async recordDeployment(input: { url: string; note?: string }): Promise<Result<EngineeringState>> {
     const eng = this.engineering();
     if (this.state.stage === "stopped") return { ok: false, status: 409, error: "项目已停止" };
     if (eng.status !== "test-passed") return { ok: false, status: 409, error: "测试还没有通过，不能部署内部预览" };
@@ -1423,6 +1433,33 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
       deployedAt: new Date().toISOString(),
     });
     this.log("ops", "登记内部预览部署（非公开上线）", `${url.origin}${input.note ? `；${input.note}` : ""}`);
+    await this.queue("notifyTelegramPending", {});
     return { ok: true, value: next };
+  }
+
+  /**
+   * 新的待批事项出现时，往 CEO 的 Telegram 群推一条带「批准」按钮的消息。
+   * 同一批待批只推一次（按 阶段+决定编号 去重）；未配置或未绑定群时静默跳过，不阻塞主流程。
+   */
+  async notifyTelegramPending(): Promise<void> {
+    try {
+      const pending = pendingCeoDecisions(this.state.stage, this.present(), this.decisions(), this.pendingCtx());
+      if (!pending.length) return;
+      const key = `${this.state.stage}:${pending.join(",")}`;
+      if (key === this.state.telegramPendingKey) return;
+      const hq = await this.hq();
+      const chatId = this.env.TELEGRAM_CHAT_ID ?? (await hq.getSetting("telegram_chat_id")) ?? null;
+      if (!this.env.TELEGRAM_BOT_TOKEN || !chatId) return;
+      const lines = pending.map((id) => `• ${id} ${DECISION_TITLES[id]}`);
+      await sendTelegramMessage({
+        env: this.env,
+        chatId,
+        text: `【${this.state.name}】（${this.state.slug}）\n等待 CEO 批准：\n${lines.join("\n")}\n点下方按钮一键批准；要拒绝或改条件请到控制台。`,
+        buttons: pending.map((id) => ({ text: `批准 ${id}`, data: `approve:${this.state.slug}:${id}` })),
+      });
+      this.patch({ telegramPendingKey: key });
+    } catch (err) {
+      this.log("system", "Telegram 待批推送失败", err instanceof Error ? err.message : String(err));
+    }
   }
 }

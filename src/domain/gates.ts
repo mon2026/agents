@@ -37,6 +37,8 @@ export interface DecisionInput {
   outcome: string;
   note: string;
   limit?: string;
+  /** 决定从哪里记录；默认控制台。Telegram 一键批准传 ceo-telegram。 */
+  recordedBy?: "ceo-console" | "ceo-telegram";
 }
 
 export function validateDecision(

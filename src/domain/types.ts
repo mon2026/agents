@@ -41,7 +41,7 @@ export interface Decision {
   /** D3 的预算上限、D4 的价格或折扣边界。 */
   limit?: string;
   decidedAt: string;
-  recordedBy: "ceo-console";
+  recordedBy: "ceo-console" | "ceo-telegram";
 }
 
 export type ExternalActionKind = "public_deploy" | "ad_spend" | "external_quote" | "social_post";
@@ -115,6 +115,8 @@ export interface ProjectState {
   /** 测试岗给出的结论。MVP 没有真实产品可测，保持「未测试」。 */
   testVerdict: "未测试" | "通过" | "不通过";
   notionPageId: string | null;
+  /** 上一次已推送到 Telegram 群的待批集合（阶段:决定编号），用于同一批只推一次。 */
+  telegramPendingKey?: string | null;
 }
 
 /**

@@ -2,7 +2,10 @@ import { getAgentByName } from "agents";
 import { withAssetContentType } from "./assets";
 import { DECISION_OUTCOMES, EXTERNAL_ACTION_DECISION, type DecisionId, type ExternalActionKind } from "./domain/types";
 import { channelStatus } from "./external";
+import { ServiceError } from "./engineering";
 import { notionEnabled } from "./notion";
+import { handleTelegramWebhook, telegramWebhookSecret } from "./telegram-webhook";
+import { setTelegramWebhook } from "./external/telegram";
 import type { Result } from "./agents/project";
 
 export { CompanyAgent } from "./agents/company";
@@ -92,8 +95,29 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
     });
   }
 
+  // Telegram webhook 用 setWebhook 时约定的 secret_token 验证，不走 CEO 令牌。
+  if (parts[0] === "telegram" && parts[1] === "webhook") {
+    return handleTelegramWebhook(request, env);
+  }
+
   if (!env.CEO_TOKEN) return error(503, "服务端未配置 CEO_TOKEN，控制台不可用");
   if (!(await isCeo(request, env))) return error(401, "需要 CEO 令牌");
+
+  // CEO 配好 TELEGRAM_BOT_TOKEN 后调用一次，向 Telegram 注册 webhook。
+  if (parts[0] === "telegram" && parts[1] === "setup" && method === "POST") {
+    const secret = telegramWebhookSecret(env);
+    if (!env.TELEGRAM_BOT_TOKEN) {
+      return error(409, "未配置 TELEGRAM_BOT_TOKEN：请在 Telegram 找 @BotFather 创建机器人，把令牌配到 Cloudflare dashboard 的 Worker secret 后重试");
+    }
+    if (!secret) return error(409, "未配置 webhook secret（TELEGRAM_WEBHOOK_SECRET 或 CEO_TOKEN）");
+    try {
+      const url = `${new URL(request.url).origin}/api/telegram/webhook`;
+      const r = await setTelegramWebhook({ env, url, secret });
+      return json({ webhookUrl: url, pendingUpdateCount: r.pendingUpdateCount });
+    } catch (err) {
+      return error(err instanceof ServiceError ? err.status : 502, err instanceof Error ? err.message : String(err));
+    }
+  }
 
   if (parts[0] !== "projects") return error(404, "没有这个接口");
   const hq = await getAgentByName(env.CompanyAgent, "hq");
