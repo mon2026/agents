@@ -855,4 +855,57 @@ describe("Telegram 群聊与门禁批准", () => {
     expect(hook!.body).toMatchObject({ url: expect.stringContaining("/api/telegram/webhook") });
     expect(hook!.body).toHaveProperty("secret_token");
   });
+
+  it("CEO 可换绑新群（旧群失效）；非 CEO 换绑被拒，不能覆盖 CEO 用户", async () => {
+    // 前置：前面的测试已绑定 -100777，CEO 用户 42
+    const sentTo = async (chat: number) => {
+      const calls = await outboundCalls();
+      return calls
+        .filter((c) => c.method === "POST" && c.url.includes("api.telegram.org/") && c.url.endsWith("/sendMessage"))
+        .map((c) => c.body as unknown as { chat_id: string | number; text: string })
+        .filter((b) => String(b.chat_id) === String(chat));
+    };
+
+    // 非 CEO 在新群 /bind → 拒绝提示，绑定不变
+    expect((await tgUpdate(tgMessage(9201, -100333, 99, "/bind"))).status).toBe(200);
+    expect((await sentTo(-100333)).at(-1)!.text).toContain("只有绑定的 CEO 能换绑");
+    expect((await tgUpdate(tgMessage(9202, -100777, 42, "@tg-chat 在吗"))).status).toBe(200);
+    expect((await sentTo(-100777)).filter((m) => m.text.includes("Main：")).at(-1)!.text).toContain("【tg-chat】Main：");
+
+    // 非 CEO 在绑定群 /bind → 拒绝，CEO 用户不被覆盖
+    expect((await tgUpdate(tgMessage(9203, -100777, 88, "/bind"))).status).toBe(200);
+    expect((await sentTo(-100777)).at(-1)!.text).toContain("只有绑定的 CEO 能更改绑定");
+
+    // CEO 在新群 /bind → 换绑成功（若上一步覆盖了 CEO 用户，这里会被拒）
+    expect((await tgUpdate(tgMessage(9204, -100333, 42, "/bind"))).status).toBe(200);
+    expect((await sentTo(-100333)).filter((m) => m.text.includes("切换")).at(-1)!.text).toContain("已把 CEO 通知群切换到本群");
+
+    // 旧群消息 → 按其他群忽略（无新回复）
+    const beforeOld = (await sentTo(-100777)).length;
+    expect((await tgUpdate(tgMessage(9205, -100777, 42, "旧群说话"))).status).toBe(200);
+    await new Promise((r) => setTimeout(r, 300));
+    expect((await sentTo(-100777)).length).toBe(beforeOld);
+
+    // 新群消息 → Main 回复到新群
+    expect((await tgUpdate(tgMessage(9206, -100333, 42, "@tg-chat 现在进展如何"))).status).toBe(200);
+    expect((await sentTo(-100333)).filter((m) => m.text.includes("Main：")).at(-1)!.text).toContain("【tg-chat】Main：");
+
+    // 新待批事项推送到新群
+    await submit("tg-rebind", "换绑后的推送");
+    await waitFor("tg-rebind", "feasibility");
+    let push: { text: string } | undefined;
+    for (let i = 0; i < 80; i++) {
+      push = (await sentTo(-100333)).filter((m) => m.text.includes("tg-rebind")).at(-1);
+      if (push) break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    expect(push).toBeTruthy();
+    expect(push!.text).toContain("D1 是否进入可行性之后的开发");
+
+    // /start 只打招呼，不换绑：CEO 在另一个群 /start 后绑定仍在
+    expect((await tgUpdate(tgMessage(9207, -100222, 42, "/start"))).status).toBe(200);
+    expect((await sentTo(-100222)).at(-1)!.text).toContain("/bind");
+    expect((await tgUpdate(tgMessage(9208, -100333, 42, "@tg-rebind 收到"))).status).toBe(200);
+    expect((await sentTo(-100333)).filter((m) => m.text.includes("Main：")).at(-1)!.text).toContain("【tg-rebind】Main：");
+  });
 });

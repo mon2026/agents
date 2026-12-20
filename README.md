@@ -139,7 +139,7 @@ npm run check       # 类型检查 + 测试 + wrangler deploy --dry-run（只打
 | `QUOTE_RECIPIENT` | 变量，可选 | 默认报价对象邮箱。没有真实客户时系统不会编造 |
 | `X_ACCESS_TOKEN` | 密钥，可选 | D6 批准后发推。在 [developer.x.com](https://developer.x.com) 创建应用，签发带 `tweet.write` 的用户访问令牌，再写入 Cloudflare dashboard 里 Worker `virtual-software-company` 的 secret。缺这项时发帖失败并写明要配这个名字 |
 | `TELEGRAM_BOT_TOKEN` | 密钥，可选 | CEO Telegram 群通知和一键批准。在 Telegram 找 [@BotFather](https://t.me/BotFather) 发 `/newbot` 创建机器人，把令牌写入 Worker secret，再调用一次 `POST /api/telegram/setup` 注册 webhook |
-| `TELEGRAM_CHAT_ID` | 密钥，可选 | 绑定的 CEO 群 chat id。不填时在群里发 `/bind` 首次绑定 |
+| `TELEGRAM_CHAT_ID` | 密钥，可选 | 绑定的 CEO 群 chat id。**已设置时以它为准**，`/bind` 不能换绑；不填时在群里发 `/bind` 首次绑定，之后 CEO 可在新群 `/bind` 换绑 |
 | `TELEGRAM_WEBHOOK_SECRET` | 密钥，可选 | webhook 校验用的 secret_token。不填时复用 `CEO_TOKEN` |
 | `CURSOR_MODEL`、`DEEPSEEK_MODEL` | 变量，可选 | 覆盖默认模型 |
 | `NOTION_PARENT_PAGE_ID` | 变量 | Notion「虚拟软件公司」总页 ID，默认已填 `43b5ada3efdd817d8954f6332238820e` |
@@ -159,9 +159,15 @@ npm run check       # 类型检查 + 测试 + wrangler deploy --dry-run（只打
 2. 把机器人拉进 CEO 群（或直接和机器人私聊）。
 3. 在 Cloudflare dashboard 里 Worker `virtual-software-company` 的 Settings → Variables and Secrets 添加 secret `TELEGRAM_BOT_TOKEN`。
 4. 用 CEO 令牌调用一次 `POST /api/telegram/setup` 注册 webhook（secret_token 默认复用 `CEO_TOKEN`，也可用 `TELEGRAM_WEBHOOK_SECRET` 单独指定）。
-5. 在群里发 `/bind` 绑定本群和 CEO 用户（也可用 `TELEGRAM_CHAT_ID` secret 直接指定群）。
+5. 在群里发 `/bind` 绑定本群和 CEO 用户。
 
-之后：CEO 在群里发消息会走 Main（LLM）并回复到群里（默认路由到最近更新的项目，`@slug 消息` 指定项目）；新的待批事项（D1–D6）会推送到群里并带「批准」按钮，点按钮走和 console 一键拍板完全相同的门禁路径，审计记录「Telegram 一键批准」；其他群和非 CEO 用户一律忽略。未批准不执行任何对外动作，LLM 不能绕过门禁。
+**绑定与换绑的优先级**：
+
+- `TELEGRAM_CHAT_ID` secret **未设置**（默认）：`/bind` 首次可绑定任意群；之后**已记录的 CEO 用户**在新群发 `/bind` 即把绑定切到新群，旧群自动失效（消息按「其他群」忽略），换绑时补推存量待批。其他用户在任何群里 `/bind` 都会被拒绝并提示。
+- `TELEGRAM_CHAT_ID` secret **已设置**：以 secret 为准，`/bind` 不能换绑；要换群请更新该 secret。
+- `/start` 只打招呼，不改变绑定（避免 CEO 打开机器人私聊时被自动 `/start` 意外换绑）。
+
+之后：CEO 在绑定群发消息会走 Main（LLM）并回复到群里（默认路由到最近更新的项目，`@slug 消息` 指定项目）；新的待批事项（D1–D6）会推送到群里并带「批准」按钮，点按钮走和 console 一键拍板完全相同的门禁路径，审计记录「Telegram 一键批准」；其他群和非 CEO 用户一律忽略。未批准不执行任何对外动作，LLM 不能绕过门禁。
 
 ## 接口
 
