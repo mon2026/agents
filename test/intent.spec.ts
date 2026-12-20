@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ProjectSummary } from "../src/domain/types";
-import { classifyCeoMessage, ruleMatchProject } from "../src/harness/intent";
+import { classifyCeoMessage, extractActionableIntents, ruleMatchProject } from "../src/harness/intent";
 import type { LlmEnv } from "../src/llm";
 
 const projects: ProjectSummary[] = [
@@ -91,5 +91,31 @@ describe("CEO 群消息意图识别（规则回退）", () => {
     const fallback = await classifyCeoMessage(env, "调研一下跑付平台", projects, badFetcher);
     expect(fallback.source).toBe("rule-fallback");
     expect(fallback.intent.kind).toBe("new-idea");
+  });
+});
+
+describe("从交接物提取可行动意图（跨角色意图流）", () => {
+  const chat = (content: string) =>
+    (async () =>
+      new Response(JSON.stringify({ choices: [{ message: { content } }] }), { status: 200 })) as unknown as typeof fetch;
+  const env = { LLM_MODE: "deepseek", DEEPSEEK_KEY: "k" } as LlmEnv;
+
+  it("提取 fix/follow-up 意图，过滤非法项", async () => {
+    const found = await extractActionableIntents(
+      env,
+      { roleTitle: "运维", title: "发布检查单", content: "线上 POST /api/scan 返回 502" },
+      chat('[{"kind":"fix","text":"线上 /api/scan 502，需要研发修复外部 API 访问"},{"kind":"follow-up","text":"核实 CoinGecko 限流策略"},{"kind":"别的","text":"无效类型"},{"kind":"fix","text":""}]'),
+    );
+    expect(found).toEqual([
+      { kind: "fix", text: "线上 /api/scan 502，需要研发修复外部 API 访问" },
+      { kind: "follow-up", text: "核实 CoinGecko 限流策略" },
+    ]);
+  });
+
+  it("解析失败或模板模式返回空，不阻塞流程", async () => {
+    expect(await extractActionableIntents(env, { roleTitle: "运维", title: "x", content: "y" }, chat("不是 JSON"))).toEqual([]);
+    expect(
+      await extractActionableIntents({ LLM_MODE: "template" } as LlmEnv, { roleTitle: "运维", title: "x", content: "y" }),
+    ).toEqual([]);
   });
 });

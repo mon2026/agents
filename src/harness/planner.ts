@@ -27,6 +27,7 @@ export type Plan =
   | { kind: "stopped"; report: string }
   | { kind: "handoff"; workerId: string; key: string; title: string }
   | { kind: "engineering-start"; report: string }
+  | { kind: "intent-fix"; intentSeq: number; report: string }
   | { kind: "track"; workerId: string; activity: string }
   | { kind: "wait-ceo"; pending: string[]; report: string }
   | { kind: "wait-worker"; workerId: string; activity: string }
@@ -129,6 +130,23 @@ export function legalPlans(input: PlannerInput): Plan[] {
 export function planNext(input: PlannerInput): Plan {
   if (input.stage === "stopped") {
     return { kind: "stopped", report: "项目已停止，不再派工。" };
+  }
+
+  // 修复意图优先：已上线的项目发现缺陷/线上报错（来源可以是运维/测试/监控等任何岗位），
+  // Planner 把问题交回研发修复（跨角色派工），修复→测试→重新部署走生产问题回炉链路。
+  const fixIntent = (input.intents ?? []).find((i) => i.status === "queued" && i.kind === "fix");
+  if (
+    fixIntent &&
+    input.engineering.publicUrl &&
+    input.engineering.cursorAgentId &&
+    input.engineering.status === "test-passed" &&
+    isApproved(input.decisions, "D2")
+  ) {
+    return {
+      kind: "intent-fix",
+      intentSeq: fixIntent.seq,
+      report: `按修复意图 #${fixIntent.seq} 把生产问题交回研发修复：${fixIntent.text.slice(0, 120)}`,
+    };
   }
 
   const handoff = nextHandoff(input);
@@ -434,6 +452,7 @@ function nextActionOf(plan: Plan): { workerId: string | null; action: string } {
     return { workerId: plan.workerId, action: `派${workerById(plan.workerId)?.title ?? plan.workerId}写「${plan.title}」` };
   }
   if (plan.kind === "engineering-start") return { workerId: "engineering", action: plan.report };
+  if (plan.kind === "intent-fix") return { workerId: "engineering", action: plan.report };
   if (plan.kind === "track" || plan.kind === "wait-worker") {
     return { workerId: plan.workerId, action: plan.activity };
   }
@@ -443,6 +462,9 @@ function nextActionOf(plan: Plan): { workerId: string | null; action: string } {
 
 function whyOf(plan: Plan, input: PlannerInput): string {
   if (plan.kind === "stopped") return "项目已停止，Planner 不再选 worker。";
+  if (plan.kind === "intent-fix") {
+    return "意图队列里有修复意图（岗位执行中发现缺陷/线上报错），项目已上线且研发空闲，所以跨角色把问题交回研发修复，修复后测试并重新部署。";
+  }
   if (plan.kind === "handoff") {
     const def = HANDOFF_BY_KEY.get(plan.key);
     const deps = def?.dependsOn.length ? titlesOf(def.dependsOn).join("、") : "无前置依赖";

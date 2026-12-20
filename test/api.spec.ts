@@ -664,6 +664,45 @@ describe("生产问题回炉", () => {
     expect(redeployed.executions.public_deploy.message).toContain("公开部署成功");
     expect(redeployed.executions.public_deploy.message).not.toContain("失败（404）");
   });
+
+  it("跨角色意图流：运维的修复意图进 Planner 队列，Planner 派研发修复并重新部署", async () => {
+    const slug = "ops-intent-fix";
+    await readyForPublicDeploy(slug);
+    expect((await decide(slug, { id: "D2", outcome: "批准", note: "公开上线" })).status).toBe(200);
+    await waitForDeploy(slug, ["succeeded"]);
+
+    // 运维发现线上报错 → 修复意图进 Planner 队列（控制台/测试入口；线上由群消息或交接物提取触发）
+    const submitted = await call(`/projects/${slug}/intents`, {
+      body: { kind: "fix", text: "线上报错：公开页 POST /api/scan 返回 502，需要研发修复外部行情接口访问。" },
+    });
+    expect(submitted.status).toBe(200);
+    expect(submitted.body.seq).toBeGreaterThan(0);
+
+    // Planner 按意图跨角色派工：问题交回研发（Cursor followUp），走生产问题回炉链路
+    let s = await snapshot(slug);
+    for (let i = 0; i < 80 && s.engineering.status !== "coding"; i++) {
+      await new Promise((r) => setTimeout(r, 100));
+      s = await snapshot(slug);
+    }
+    expect(s.engineering.status).toBe("coding");
+    expect(s.engineering.productionIssue).toContain("/api/scan 返回 502");
+    expect(s.project.testVerdict).toBe("不通过");
+    expect(s.intents.some((i) => i.kind === "fix" && i.status === "queued")).toBe(true);
+    expect(s.audit.some((a) => a.event === "按修复意图把生产问题交回研发")).toBe(true);
+    expect(s.plannerHistory.some((h) => (h.nextAction + h.why).includes("修复意图"))).toBe(true);
+    const calls = await outboundCalls();
+    expect(calls.some((c) => c.method === "POST" && /\/v1\/agents\/.+\/runs$/.test(c.url))).toBe(true);
+
+    // 修复 → 测试 → 重新部署；意图标记完成
+    const refresh = async () => (await call(`/projects/${slug}/engineering`, { body: { op: "refresh" } })).body;
+    expect(await refresh()).toMatchObject({ status: "committed" });
+    expect(await refresh()).toMatchObject({ status: "testing" });
+    expect((await engineering(slug, { op: "record-test", verdict: "通过", note: "修复后复测通过" })).status).toBe(200);
+    const redeployed = await waitForDeploy(slug, ["succeeded"]);
+    expect(redeployed.executions.public_deploy.status).toBe("succeeded");
+    expect(redeployed.intents.filter((i) => i.kind === "fix")).toHaveLength(1);
+    expect(redeployed.intents.find((i) => i.kind === "fix")!.status).toBe("done");
+  });
 });
 
 const draftText = (d: unknown) => (d && typeof d === "object" && "text" in d ? String((d as { text: string }).text) : "");
