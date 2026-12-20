@@ -1,5 +1,6 @@
 import { blake3 } from "@noble/hashes/blake3.js";
 import { transform } from "sucrase";
+import { assetContentType } from "../assets";
 import { GitHubClient, ServiceError } from "../engineering";
 import { bytesToBase64 } from "./bytes";
 import { CloudflareClient } from "./cloudflare";
@@ -125,12 +126,14 @@ export async function deployProductDirectly(input: {
   const assetFiles = [...paths].filter((path) => path === assetsDir || path.startsWith(`${assetsDir}/`));
   const manifest: Record<string, { hash: string; size: number }> = {};
   const assetBytes = new Map<string, Uint8Array>();
+  const assetTypes = new Map<string, string>();
   for (const path of assetFiles) {
     const file = await input.gh.getFileBytes(input.owner, input.repo, path);
     if (!file) continue;
     const publicPath = `/${path.slice(assetsDir.length).replace(/^\//, "")}`;
     manifest[publicPath] = { hash: assetHash(file.bytes, path), size: file.bytes.byteLength };
     assetBytes.set(manifest[publicPath]!.hash, file.bytes);
+    assetTypes.set(manifest[publicPath]!.hash, assetContentType(publicPath) ?? "application/octet-stream");
   }
 
   let completionJwt: string | undefined;
@@ -138,11 +141,14 @@ export async function deployProductDirectly(input: {
     const session = await input.cf.createAssetUploadSession(worker, manifest);
     completionJwt = session.jwt;
     for (const bucket of session.buckets) {
-      const payload: Record<string, string> = {};
+      const payload: Record<string, { base64: string; contentType: string }> = {};
       for (const hash of bucket) {
         const bytes = assetBytes.get(hash);
         if (!bytes) throw new ServiceError(`资源清单缺少哈希 ${hash}`, 502);
-        payload[hash] = bytesToBase64(bytes);
+        payload[hash] = {
+          base64: bytesToBase64(bytes),
+          contentType: assetTypes.get(hash) ?? "application/octet-stream",
+        };
       }
       const jwt = await input.cf.uploadAssetBucket(session.jwt, payload);
       if (jwt) completionJwt = jwt;

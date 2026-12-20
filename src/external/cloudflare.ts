@@ -67,10 +67,18 @@ export class CloudflareClient {
     return { jwt: body.result.jwt, buckets: body.result.buckets ?? [] };
   }
 
-  async uploadAssetBucket(jwt: string, files: Record<string, string>): Promise<string | null> {
+  async uploadAssetBucket(
+    jwt: string,
+    files: Record<string, string | { base64: string; contentType: string }>,
+  ): Promise<string | null> {
     const form = new FormData();
-    for (const [hash, base64] of Object.entries(files)) {
-      form.append(hash, base64);
+    for (const [hash, file] of Object.entries(files)) {
+      if (typeof file === "string") {
+        form.append(hash, file);
+      } else {
+        // Cloudflare 用上传分片的 Content-Type 作为静态资源对外响应类型。
+        form.append(hash, new Blob([file.base64], { type: file.contentType }), hash);
+      }
     }
     const res = await this.fetcher(`${CF_API}/accounts/${this.accountId}/workers/assets/upload?base64=true`, {
       method: "POST",
