@@ -23,6 +23,7 @@ import {
   EMPTY_ENGINEERING,
   externalActionTitle,
   isExternalActionKind,
+  type AgentIntent,
   type AuditEntry,
   type Decision,
   type DecisionId,
@@ -36,6 +37,7 @@ import {
   type WorkerInvocation,
 } from "../domain/types";
 import { replyToCeo, reportToCeo, type CeoReport, type ChatMessage } from "../harness/main";
+import { classifyCeoMessage } from "../harness/intent";
 import { composeMainReply, decidePlanner, decideWorker } from "../harness/llm-decide";
 import {
   describeHarness,
@@ -154,6 +156,8 @@ export interface ProjectSnapshot {
   }[];
   /** 决定目录（含渠道门禁），控制台渲染拍板卡用。 */
   decisionCatalog: Record<string, { title: string; outcomes: readonly string[] }>;
+  /** Planner 意图队列：agent 产生的新意图从登记到完成的全程。 */
+  intents: AgentIntent[];
   workspace: Record<string, string>;
   harness: HarnessView;
   ceoReport: CeoReport;
@@ -207,6 +211,10 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
     )`;
     this.sql`CREATE TABLE IF NOT EXISTS planner_decisions (
       seq INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, body TEXT NOT NULL
+    )`;
+    this.sql`CREATE TABLE IF NOT EXISTS intents (
+      seq INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, from_actor TEXT NOT NULL,
+      kind TEXT NOT NULL, text TEXT NOT NULL, status TEXT NOT NULL
     )`;
     this.sql`CREATE TABLE IF NOT EXISTS invocations (
       seq INTEGER PRIMARY KEY AUTOINCREMENT, started_at TEXT NOT NULL, finished_at TEXT,
@@ -286,6 +294,34 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
     }));
   }
 
+  /** Planner 意图队列：Main/worker/消息路由产生的新意图都先登记在这里，由 Planner 统一规划落地。 */
+  private intents(): AgentIntent[] {
+    return this.sql<{ seq: number; at: string; from_actor: string; kind: string; text: string; status: string }>`
+      SELECT * FROM (SELECT * FROM intents ORDER BY seq DESC LIMIT 50) ORDER BY seq ASC`.map((r) => ({
+      seq: r.seq,
+      at: r.at,
+      fromActor: r.from_actor,
+      kind: r.kind,
+      text: r.text,
+      status: r.status as AgentIntent["status"],
+    }));
+  }
+
+  /** 登记一条意图进 Planner 队列；审计可见，等 Planner 规划分配。 */
+  async submitIntent(input: { fromActor: string; kind: string; text: string }): Promise<number> {
+    const now = new Date().toISOString();
+    this.sql`INSERT INTO intents (at, from_actor, kind, text, status) VALUES (${now}, ${input.fromActor}, ${input.kind}, ${input.text.slice(0, 2000)}, ${"queued"})`;
+    const row = this.sql<{ seq: number }>`SELECT seq FROM intents ORDER BY seq DESC LIMIT 1`;
+    const seq = row[0]?.seq ?? 0;
+    this.log("planner", "新意图进队列", `#${seq}［${input.kind}］${input.text.slice(0, 150)}`);
+    return seq;
+  }
+
+  /** Planner 把队列里的意图全部处理完（重做/推进落地）后标记完成。 */
+  private completeQueuedIntents(): void {
+    this.sql`UPDATE intents SET status = ${"done"} WHERE status = ${"queued"}`;
+  }
+
   private plannerInput(forceKeys?: string[] | null): PlannerInput {
     return {
       stage: this.state.stage,
@@ -294,6 +330,7 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
       engineering: this.engineering(),
       testVerdict: this.state.testVerdict,
       forceKeys: forceKeys ?? null,
+      intents: this.intents().filter((i) => i.status === "queued"),
       executions: this.executions(),
       socialChannels: this.socialChannelStates(),
     };
@@ -566,6 +603,8 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
             { title: DECISION_TITLES[id], outcomes: DECISION_OUTCOMES[id] },
           ]),
         ),
+        /** Planner 意图队列（最近 50 条，含已完成）。 */
+        intents: this.intents(),
         workspace,
         harness: describeHarness(project, input),
         ceoReport: reportToCeo(project, input),
@@ -613,12 +652,32 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
     return { ok: true, value: this.state };
   }
 
-  /** CEO 在控制台和 Main 对话。只汇报，不派工，不代替门禁。 */
+  /** CEO 在控制台和 Main 对话。只汇报，不派工，不代替门禁；识别到方向澄清/行动指令时作为意图交 Planner 落地。 */
   async talkToMain(text: string): Promise<Result<{ messages: ChatMessage[]; reply: string }>> {
     if (!this.state.slug) return { ok: false, status: 404, error: "项目不存在" };
     const trimmed = text.trim();
     if (!trimmed) return { ok: false, status: 400, error: "消息不能为空" };
     if (trimmed.length > MAX_CHAT) return { ok: false, status: 400, error: `消息最多 ${MAX_CHAT} 字` };
+    // 控制台对话的上下文就是本项目：识别到方向澄清/行动指令时，作为意图进 Planner 队列真实落地
+    const brief = {
+      slug: this.state.slug,
+      name: this.state.name,
+      stage: this.state.stage,
+      createdAt: this.state.createdAt,
+      updatedAt: this.state.updatedAt,
+      idea: this.state.idea,
+    };
+    const decision = await classifyCeoMessage(this.env, trimmed, [brief]);
+    if (decision.intent.kind === "redirect" && decision.intent.matchedSlug === this.state.slug) {
+      const r = await this.updateDirection(trimmed, "ceo-console");
+      if (r.ok) return { ok: true, value: { messages: this.messages(), reply: r.value.reply } };
+      return { ok: false, status: r.status, error: r.error };
+    }
+    if (decision.intent.kind === "continue" && decision.intent.matchedSlug === this.state.slug && this.state.job !== "running") {
+      const r = await this.resumePipeline(trimmed, "ceo-console");
+      if (r.ok) return { ok: true, value: { messages: this.messages(), reply: r.value.reply } };
+      return { ok: false, status: r.status, error: r.error };
+    }
     this.addMessage("ceo", trimmed);
     const reply = await this.mainReply(trimmed);
     this.addMessage("main", reply);
@@ -631,13 +690,15 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
    * CEO 在 Telegram 群发新想法且匹配到本项目时：记录消息、回复进展，并继续推进流水线。
    * 停在门禁时只重申待批事项，不会绕过门禁。
    */
-  async resumePipeline(text: string): Promise<Result<{ reply: string; kicked: boolean }>> {
+  async resumePipeline(text: string, fromActor = "ceo-telegram"): Promise<Result<{ reply: string; kicked: boolean }>> {
     if (!this.state.slug) return { ok: false, status: 404, error: "项目不存在" };
     const trimmed = text.trim().slice(0, MAX_CHAT);
     if (trimmed) {
       this.addMessage("ceo", trimmed);
       this.log("ceo", "向 Main 发消息", trimmed.slice(0, 200));
     }
+    // 行动指令作为意图进 Planner 队列，由 Planner 统一规划落地
+    const seq = await this.submitIntent({ fromActor, kind: "continue", text: trimmed || "继续推进" });
     const reply = await this.mainReply(trimmed || undefined);
     this.addMessage("main", reply);
     this.log("main", "回复 CEO", reply.slice(0, 200));
@@ -647,11 +708,11 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
   }
 
   /**
-   * CEO 对本项目澄清/修改方向：把原文写进项目记录（追加到想法原文），
-   * 并按新方向重做已存在的交接物（force 重做不受当前阶段限制，build 交接物仍受 D1 门禁）。
-   * 门禁状态不变；重做完成后推送通知到 Telegram 群。
+   * CEO 对本项目澄清/修改方向：意图进 Planner 队列，原文写进项目记录（追加到想法原文），
+   * Planner 按新方向重做已存在的交接物（force 重做不受当前阶段限制，build 交接物仍受 D1 门禁）。
+   * 门禁状态不变；重做完成后标记意图完成并推送通知到 Telegram 群。
    */
-  async updateDirection(text: string): Promise<Result<{ reply: string }>> {
+  async updateDirection(text: string, fromActor = "ceo-telegram"): Promise<Result<{ reply: string }>> {
     try {
       if (!this.state.slug) return { ok: false, status: 404, error: "项目不存在" };
       if (this.state.stage === "stopped") return { ok: false, status: 409, error: "项目已停止，不再接受方向调整" };
@@ -659,6 +720,8 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
       if (!trimmed) return { ok: false, status: 400, error: "消息不能为空" };
       this.addMessage("ceo", trimmed);
       this.log("ceo", "调整项目方向", trimmed.slice(0, 200));
+      // 意图进 Planner 队列：从产生到规划分配到执行产出，全程在意图队列和决策记录里可见
+      const seq = await this.submitIntent({ fromActor, kind: "direction", text: trimmed });
       const idea = `${this.state.idea}\n\nCEO 方向澄清（${shanghaiDate()}）：${trimmed}`.slice(0, 4000);
       this.patch({ idea });
       const present = this.present();
@@ -667,13 +730,13 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
       if (redo.length && this.state.job !== "running") {
         await this.kickPlanner(redo.map((d) => d.key));
         reply = [
-          `方向已更新并写入项目记录。正在按新方向重做 ${redo.length} 份文档（${redo.map((d) => d.title).join("、")}），完成后我会在这里汇报。`,
+          `方向已更新并写入项目记录（意图 #${seq} 已进 Planner 队列）。Planner 正在按新方向重做 ${redo.length} 份文档（${redo.map((d) => d.title).join("、")}），完成后我会在这里汇报。`,
           "门禁不受影响：D1 等决定仍等你批准，重做不会绕过任何门禁。",
         ].join("\n");
       } else if (this.state.job === "running") {
-        reply = `方向已更新并写入项目记录。岗位正在工作中，本轮完成后按新方向继续。`;
+        reply = `方向已更新并写入项目记录（意图 #${seq} 已进 Planner 队列）。岗位正在工作中，本轮完成后按新方向继续。`;
       } else {
-        reply = `方向已更新并写入项目记录。当前没有已生成的文档需要重做。`;
+        reply = `方向已更新并写入项目记录（意图 #${seq} 已进 Planner 队列）。当前没有已生成的文档需要重做。`;
       }
       this.addMessage("main", reply);
       this.log("main", "回复 CEO", reply.slice(0, 200));
@@ -715,6 +778,8 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
           if (pending.length) this.log("main", "停下来等 CEO 批准", pending.join("、"));
           else this.log("main", "向 CEO 汇报进展", "指定交接物已重做");
           this.addMessage("main", await this.mainReply(undefined, { ...EMPTY, ...this.state, job: "idle", jobLabel: null }));
+          // 意图队列里排队的意图已由 Planner 规划执行完毕，标记完成
+          this.completeQueuedIntents();
           await this.notifyTelegramText(
             `【${this.state.name}】（${this.state.slug}）指定文档已重做完成，请到控制台过目。${
               pending.length ? `仍待你批准：${pending.join("、")}。` : ""

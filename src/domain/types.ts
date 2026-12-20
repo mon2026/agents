@@ -104,6 +104,19 @@ export interface AuditEntry {
   detail?: string;
 }
 
+/** Agent 意图：Main/worker/CEO 消息路由产生的新意图，统一进 Planner 队列规划落地。 */
+export interface AgentIntent {
+  seq: number;
+  at: string;
+  /** 谁产生的：ceo-telegram / ceo-console / main / worker id。 */
+  fromActor: string;
+  /** direction（改方向重做）/ continue（继续推进）/ follow-up（跟进）等。 */
+  kind: string;
+  /** 意图原文。 */
+  text: string;
+  status: "queued" | "done";
+}
+
 export type InvocationStatus = "running" | "succeeded" | "failed";
 
 /** Planner 调用某个 worker 的一次记录：谁、输入、产出、成败。 */

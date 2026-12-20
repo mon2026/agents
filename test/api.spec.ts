@@ -1108,8 +1108,13 @@ describe("Telegram 意图路由：登记与续接项目", () => {
     expect(reply).toBeTruthy();
     expect(reply!.text).toContain("方向已更新");
     expect(reply!.text).toContain("重做");
-    // 新方向写进了项目记录
+    expect(reply!.text).toContain("意图 #");
+    // 意图进 Planner 队列（snapshot 可见）
     let s = await snapshot("pay-continue");
+    const queued = (s.intents ?? []).filter((i) => i.status === "queued" && i.kind === "direction");
+    expect(queued.length).toBeGreaterThan(0);
+    expect(queued.at(-1)!.text).toContain("给大模型做的聚合比价支付平台");
+    // 新方向写进了项目记录
     expect(s.project.idea).toContain("CEO 方向澄清");
     expect(s.project.idea).toContain("给大模型做的聚合比价支付平台");
     // 重做真实执行：等岗位跑完，planner 有新决策，交接物仍是全套
@@ -1122,6 +1127,9 @@ describe("Telegram 意图路由：登记与续接项目", () => {
     expect(s.handoffs.length).toBe(handoffCount);
     expect(s.project.stage).toBe("feasibility");
     expect(s.pending).toContain("D1"); // 门禁不受重做影响
+    // 意图由 Planner 处理完毕后标记完成
+    expect((s.intents ?? []).filter((i) => i.kind === "direction" && i.status === "queued")).toHaveLength(0);
+    expect((s.intents ?? []).filter((i) => i.kind === "direction" && i.status === "done").length).toBeGreaterThan(0);
     // 重做完成通知推到群里
     let done: SentMessage | undefined;
     for (let i = 0; i < 40; i++) {

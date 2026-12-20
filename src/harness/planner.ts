@@ -1,6 +1,6 @@
 import { HANDOFFS, HANDOFF_BY_KEY, type HandoffDef } from "../domain/catalog";
 import { MAX_ENGINEERING_RETRIES, MAX_EXTERNAL_RETRIES, canAutoFixExternal, isApproved, pendingCeoDecisions, pendingContext } from "../domain/gates";
-import type { Decision, DecisionId, EngineeringState, ExternalActionKind, ProjectState, Stage } from "../domain/types";
+import type { AgentIntent, Decision, DecisionId, EngineeringState, ExternalActionKind, ProjectState, Stage } from "../domain/types";
 import type { ExternalExecution } from "../external";
 import { SOCIAL_CHANNELS } from "../external/social-channels";
 import { WORKERS, workerById } from "./registry";
@@ -19,6 +19,8 @@ export interface PlannerInput {
   executions?: Partial<Record<string, ExternalExecution>> | null;
   /** 各社媒渠道是否开启、草稿是否就绪；就绪后才把对应门禁交给 CEO。 */
   socialChannels?: Record<string, { enabled: boolean; draftReady: boolean }> | null;
+  /** Planner 意图队列里待处理的意图（方向调整、跟进任务等），由 Planner 统一规划落地。 */
+  intents?: AgentIntent[] | null;
 }
 
 export type Plan =

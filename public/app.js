@@ -218,7 +218,7 @@ function renderDetail() {
   }
   f("ceo-report").textContent = ceoReport?.summary || "";
   renderChat(f, project, current.messages || []);
-  renderPlanner(f, current.plannerReasoning, current.plannerHistory || []);
+  renderPlanner(f, current.plannerReasoning, current.plannerHistory || [], current.intents || []);
   renderInvocations(f, current.invocations || []);
   renderHarness(f, harness);
 
@@ -538,10 +538,24 @@ function reasonList(reasoning) {
   return dl;
 }
 
-function renderPlanner(f, now, history) {
+function renderPlanner(f, now, history, intents = []) {
   const box = f("planner-now");
   if (now) fillReason(box, now);
   else box.replaceChildren(el("p", { class: "muted" }, "暂无决策。"));
+  const queue = f("intent-queue");
+  queue.replaceChildren();
+  const visible = [...intents].reverse().slice(0, 20);
+  if (!visible.length) queue.append(el("li", { class: "muted" }, "还没有意图。CEO 在群里调整方向、各岗位发现可行动事项时，会先登记到这里交给 Planner 规划。"));
+  for (const item of visible) {
+    queue.append(
+      el(
+        "li",
+        {},
+        el("time", { class: "meta" }, fmtTime(item.at)),
+        `#${item.seq}［${item.kind}］${item.status === "done" ? "✓ 已完成" : "排队中"}｜来自 ${item.fromActor}：${item.text.slice(0, 120)}`,
+      ),
+    );
+  }
   const list = f("planner-history");
   list.replaceChildren();
   if (!history.length) list.append(el("li", { class: "muted" }, "还没有历史决策。"));
