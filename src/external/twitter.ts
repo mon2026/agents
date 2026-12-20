@@ -44,13 +44,25 @@ export async function executeTweet(input: {
     body: JSON.stringify({ text }),
   });
   const raw = await res.text();
-  let body: { data?: { id?: string; text?: string }; detail?: string; title?: string; errors?: { message?: string }[] } = {};
+  let body: {
+    data?: { id?: string; text?: string };
+    detail?: string;
+    title?: string;
+    /** RFC 7807 problem+json；X 自 2026-12 起在 402 额度不足时返回充值地址。 */
+    billing_url?: string;
+    errors?: { message?: string }[];
+  } = {};
   try {
     body = raw ? (JSON.parse(raw) as typeof body) : {};
   } catch {
     body = { detail: raw.slice(0, 200) };
   }
   if (!res.ok) {
+    if (res.status === 402) {
+      // X 已取消免费套餐，改为预付 credits 按次计费；402 是余额不足，配好令牌也会发生。
+      const where = body.billing_url || "console.x.com";
+      throw new ServiceError(`推特发帖失败：X API 额度不足：X 已改为预付 credits 计费，请到 ${where} 充值后重试`, 502);
+    }
     const detail = body.detail || body.title || body.errors?.[0]?.message || raw.slice(0, 200);
     throw new ServiceError(`推特发帖失败：X API 返回 ${res.status}：${detail}`, 502);
   }
