@@ -1035,6 +1035,54 @@ describe("Telegram 群聊与门禁批准", () => {
     expect((await snapshot(slug)).project.telegramPendingKey).toBe(keyAfter);
   });
 
+  it("补推：已产出文档与待批门禁可重推，待批重发后仍走真实门禁", async () => {
+    const slug = "tg-catchup";
+    await submit(slug);
+    await waitFor(slug, "feasibility");
+    // v38 产出时已推 5 份 ceoReview 文档（想法卡+4 份 feasibility）和 1 条 D1 待批
+    let docs: SentMessage[] = [];
+    for (let i = 0; i < 80; i++) {
+      docs = (await sentMessages(slug)).filter((m) => m.text.includes("请 CEO 过目"));
+      if (docs.length >= 5) break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    expect(docs.length).toBe(5);
+    // 补推（默认幂等）：文档重发；待批去重键一致（v38 已按新格式推过）不重发
+    const r = await call(`/projects/${slug}/telegram-catchup`, { body: {} });
+    expect(r.status).toBe(200);
+    expect(r.body.docs).toBe(5);
+    expect(r.body.pendingPushed).toBe(true);
+    let after: SentMessage[] = [];
+    for (let i = 0; i < 80; i++) {
+      after = await sentMessages(slug);
+      if (after.filter((m) => m.text.includes("请 CEO 过目")).length >= 10) break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    expect(after.filter((m) => m.text.includes("请 CEO 过目")).length).toBe(10);
+    expect(after.filter((m) => m.text.includes("等待 CEO 批准")).length).toBe(1);
+    // 补推（force）：待批门禁强制按最新格式重发，带批准/拒绝按钮
+    const forced = await call(`/projects/${slug}/telegram-catchup`, { body: { force: true } });
+    expect(forced.status).toBe(200);
+    let forcedMsgs: SentMessage[] = [];
+    for (let i = 0; i < 80; i++) {
+      forcedMsgs = await sentMessages(slug);
+      if (forcedMsgs.filter((m) => m.text.includes("等待 CEO 批准")).length >= 2) break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    expect(forcedMsgs.filter((m) => m.text.includes("请 CEO 过目")).length).toBe(15);
+    const pend = forcedMsgs.filter((m) => m.text.includes("等待 CEO 批准"));
+    expect(pend.length).toBe(2);
+    expect(pend.at(-1)!.reply_markup!.inline_keyboard[0].map((b) => b.callback_data)).toEqual([
+      `approve:${slug}:D1`,
+      `reject:${slug}:D1`,
+    ]);
+    // 补推的待批按钮走真实门禁：CEO 点批准后 D1 记录为做（此后 build 流水线继续产出，不再计数）
+    expect((await tgUpdate(tgCallback(9160, -100777, 42, `approve:${slug}:D1`))).status).toBe(200);
+    const s = await snapshot(slug);
+    expect(s.decisions.at(-1)).toMatchObject({ id: "D1", outcome: "做", recordedBy: "ceo-telegram" });
+    expect(s.project.stage).toBe("build");
+  });
+
   it("CEO 配好令牌后可注册 webhook；setup 需要 CEO 令牌", async () => {
     expect((await call("/telegram/setup", { body: {}, token: null })).status).toBe(401);
     const r = await call("/telegram/setup", { body: {} });

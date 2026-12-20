@@ -201,6 +201,12 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
     return fromResult(await stub.submitIntentAndPlan({ fromActor: "ceo-console", kind: kind || "follow-up", text }));
   }
 
+  if (action === "telegram-catchup") {
+    // 补推：把已产出的需 CEO 过目交接物与当前待批门禁推到 TG 群。
+    // 用于旧版本产出的文档补推、推送格式升级后重发带按钮的待批消息；force 强制重发待批。
+    return fromResult(await stub.telegramCatchup({ force: body.force === true }));
+  }
+
   if (action === "messages") {
     const text = str(body.text);
     if (text.length > MAX_NOTE) return error(400, `消息最多 ${MAX_NOTE} 字`);
