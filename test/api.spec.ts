@@ -994,3 +994,99 @@ describe("Telegram 群聊与门禁批准", () => {
     expect((await sentTo(-100333)).filter((m) => m.text.includes("Main：")).at(-1)!.text).toContain("【tg-rebind】Main：");
   });
 });
+
+describe("Telegram 意图路由：登记与续接项目", () => {
+  const tgUpdate = (update: Record<string, unknown>, secret = TOKEN) =>
+    exports.default.fetch(`${BASE}/api/telegram/webhook`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Telegram-Bot-Api-Secret-Token": secret },
+      body: JSON.stringify(update),
+    });
+  const tgMessage = (updateId: number, chatId: number, fromId: number, text: string) => ({
+    update_id: updateId,
+    message: { message_id: updateId, chat: { id: chatId }, from: { id: fromId }, text },
+  });
+  type SentMessage = { chat_id: number; text: string };
+  const sentTo = async (chat: number): Promise<SentMessage[]> => {
+    const calls = await outboundCalls();
+    return calls
+      .filter((c) => c.method === "POST" && c.url.includes("api.telegram.org/") && c.url.endsWith("/sendMessage"))
+      .map((c) => c.body as unknown as SentMessage)
+      .filter((b) => String(b.chat_id) === String(chat));
+  };
+  const CHAT = -100333; // 前一个 describe 已把绑定群换到这里；单独跑本 describe 时自行绑定
+
+  it("新想法没有相似项目时登记新项目并进入调研流程", async () => {
+    // 幂等绑定：整文件跑时已是本群，单独跑时完成首次绑定
+    expect((await tgUpdate(tgMessage(9299, CHAT, 42, "/bind"))).status).toBe(200);
+    expect((await tgUpdate(tgMessage(9300, CHAT, 42, "调研一下跑付平台"))).status).toBe(200);
+    let reply: SentMessage | undefined;
+    for (let i = 0; i < 80; i++) {
+      reply = (await sentTo(CHAT)).filter((m) => m.text.includes("【新项目")).at(-1);
+      if (reply) break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    expect(reply).toBeTruthy();
+    expect(reply!.text).toContain("跑付平台");
+    expect(reply!.text).toContain("调研流程");
+    const slug = /【新项目 ([a-z0-9-]+)】/.exec(reply!.text)![1];
+    // 新项目进入 intake 并产出第一份交接物（想法卡）
+    let s = await snapshot(slug);
+    for (let i = 0; i < 100 && !s.handoffs.some((h) => h.key === "idea-card"); i++) {
+      await new Promise((r) => setTimeout(r, 100));
+      s = await snapshot(slug);
+    }
+    expect(s.handoffs.some((h) => h.key === "idea-card")).toBe(true);
+    expect(s.project.name).toBe("跑付平台");
+    expect(s.project.idea).toContain("调研一下跑付平台");
+    // 登记处带上了想法原文，供后续相似匹配
+    const list = (await call("/projects")).body as unknown as { slug: string; idea?: string }[];
+    expect(list.some((p) => p.slug === slug && (p.idea ?? "").includes("跑付平台"))).toBe(true);
+  });
+
+  it("消息与已有项目相似时续接该项目并继续推进", async () => {
+    expect((await tgUpdate(tgMessage(9298, CHAT, 42, "/bind"))).status).toBe(200);
+    await submit("pay-continue", "跑付聚合比价工具");
+    await waitFor("pay-continue", "feasibility");
+    expect((await tgUpdate(tgMessage(9301, CHAT, 42, "调研一下跑付聚合比价工具"))).status).toBe(200);
+    let reply: SentMessage | undefined;
+    for (let i = 0; i < 80; i++) {
+      reply = (await sentTo(CHAT)).filter((m) => m.text.includes("【续接项目")).at(-1);
+      if (reply) break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    expect(reply).toBeTruthy();
+    expect(reply!.text).toContain("【续接项目 pay-continue】");
+    expect(reply!.text).toContain("跑付聚合比价工具");
+    expect(reply!.text).toContain("待你批准：D1");
+    // 没有登记新项目
+    const list = (await call("/projects")).body as unknown as { name: string }[];
+    expect(list.some((p) => p.name === "跑付聚合比价工具的调研")).toBe(false);
+  });
+
+  it("要项目列表时回复清单", async () => {
+    expect((await tgUpdate(tgMessage(9297, CHAT, 42, "/bind"))).status).toBe(200);
+    expect((await tgUpdate(tgMessage(9302, CHAT, 42, "项目列表"))).status).toBe(200);
+    let reply: SentMessage | undefined;
+    for (let i = 0; i < 80; i++) {
+      reply = (await sentTo(CHAT)).filter((m) => m.text.includes("个项目")).at(-1);
+      if (reply) break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    expect(reply).toBeTruthy();
+    expect(reply!.text).toContain("pay-continue");
+  });
+
+  it("纯进展询问仍回最近更新项目的状态报告", async () => {
+    expect((await tgUpdate(tgMessage(9296, CHAT, 42, "/bind"))).status).toBe(200);
+    expect((await tgUpdate(tgMessage(9303, CHAT, 42, "现在进展如何"))).status).toBe(200);
+    let reply: SentMessage | undefined;
+    for (let i = 0; i < 80; i++) {
+      reply = (await sentTo(CHAT)).filter((m) => m.text.includes("Main：")).at(-1);
+      if (reply) break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    expect(reply).toBeTruthy();
+    expect(reply!.text).toMatch(/【[a-z0-9-]+】Main：/);
+  });
+});

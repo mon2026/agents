@@ -158,7 +158,7 @@ export function planNext(input: PlannerInput): Plan {
   ) {
     return {
       kind: "engineering-start",
-      report: `研发失败，回炉重试（已重试 ${retries}/${MAX_ENGINEERING_RETRIES}）。原因：${eng.reason || "Cursor 运行未正常结束"}`,
+      report: `研发失败，回炉重试（已重试 ${retries}/${MAX_ENGINEERING_RETRIES}）`,
     };
   }
 
@@ -447,7 +447,8 @@ function whyOf(plan: Plan, input: PlannerInput): string {
   }
   if (plan.kind === "engineering-start") {
     if (input.engineering.status === "failed") {
-      return `研发失败：${input.engineering.reason || "Cursor 运行未正常结束"}。已重试 ${input.engineering.retries ?? 0}/${MAX_ENGINEERING_RETRIES} 次，未到上限，所以回炉重试。`;
+      // 原因只在汇报里说一次（见 replyToCeo），why 不再内嵌，避免同一条错误重复多遍。
+      return `研发失败但未到重试上限（已重试 ${input.engineering.retries ?? 0}/${MAX_ENGINEERING_RETRIES}），所以回炉重试。`;
     }
     return "CEO 已批准开发（D1=做），「第一期需求与验收」和「研发计划与交付说明」已齐，研发流水线尚未开始，所以派研发建仓写代码。";
   }

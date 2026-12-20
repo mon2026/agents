@@ -256,6 +256,39 @@ describe("Main 对话回复", () => {
     expect(text).toContain("重试 1 次");
     expect(text).not.toContain("需要 CEO 决定 D2");
   });
+
+  it("研发失败回复里同一错误原因只出现一次，不刷屏", () => {
+    const reason =
+      "Too many subrequests by single Worker invocation. To configure this limit, refer to https://developers.cloudflare.com/workers/wrangler/configuration/#limits";
+    const project = {
+      slug: "llm-harness-smoke",
+      name: "线上冒烟：LLM 决策 harness",
+      idea: "线上冒烟",
+      stage: "ceo-external" as const,
+      createdAt: "",
+      updatedAt: "",
+      job: "idle" as const,
+      jobLabel: null,
+      lastError: `研发失败：${reason}；已重试 0/3`,
+      currentWorker: null,
+      testVerdict: "未测试" as const,
+      notionPageId: null,
+    };
+    const text = replyToCeo(
+      project,
+      input({
+        stage: "ceo-external",
+        present: new Set(HANDOFFS.map((h) => h.key)),
+        decisions: [d1("做")],
+        engineering: { ...EMPTY_ENGINEERING, status: "failed", reason, retries: 0 },
+      }),
+      "调研一下跑付平台",
+    );
+    // 线上事故：同一段错误 + 文档链接在一条回复里重复了 4 次。现在只允许一次。
+    expect(text.split(reason).length - 1).toBe(1);
+    expect(text.match(/developers\.cloudflare\.com/g)?.length).toBe(1);
+    expect(text).toContain("回炉重试");
+  });
 });
 
 describe("对外动作失败后 Planner 回炉", () => {
@@ -377,7 +410,8 @@ describe("对外动作失败后 Planner 回炉", () => {
     expect(text).toContain("公开部署");
     expect(text).toContain("404");
     expect(text).toContain("已重试 1 次");
-    expect(text).toContain("上次失败");
+    // 失败原因已在「进展」里说过，不再单独重复一行「上次失败」
+    expect(text.split("Not Found").length - 1).toBe(2); // 进展一次 + 对外动作执行结果一次
   });
 
   it("公开部署成功后不再把旧的 404 说成当前失败", () => {

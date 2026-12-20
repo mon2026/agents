@@ -1,7 +1,7 @@
 import { Agent } from "agents";
 import type { ProjectSummary, Stage } from "../domain/types";
 
-type Row = { slug: string; name: string; stage: string; created_at: string; updated_at: string };
+type Row = { slug: string; name: string; stage: string; idea: string | null; created_at: string; updated_at: string };
 
 /** 公司登记处：唯一实例 "hq"，负责 slug 唯一性和项目列表。项目内容只在各自的 ProjectAgent 里。 */
 export class CompanyAgent extends Agent<Env> {
@@ -15,6 +15,8 @@ export class CompanyAgent extends Agent<Env> {
     )`;
     this.sql`CREATE TABLE IF NOT EXISTS repos (url TEXT PRIMARY KEY, slug TEXT NOT NULL)`;
     this.sql`CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)`;
+    const cols = this.sql<{ name: string }>`PRAGMA table_info(projects)`.map((c) => c.name);
+    if (!cols.includes("idea")) this.sql`ALTER TABLE projects ADD COLUMN idea TEXT`;
   }
 
   /** 读取登记处的配置项（例如 Telegram 绑定的群）。 */
@@ -45,12 +47,12 @@ export class CompanyAgent extends Agent<Env> {
     throw new Error("登记处状态只能由服务端修改");
   }
 
-  /** 原子地占用 slug；已存在时返回 false。 */
-  reserve(slug: string, name: string, now: string): boolean {
+  /** 原子地占用 slug；已存在时返回 false。idea 用于 Telegram 群消息的相似项目匹配。 */
+  reserve(slug: string, name: string, idea: string, now: string): boolean {
     const existing = this.sql<Row>`SELECT slug FROM projects WHERE slug = ${slug}`;
     if (existing.length) return false;
-    this.sql`INSERT INTO projects (slug, name, stage, created_at, updated_at)
-      VALUES (${slug}, ${name}, ${"intake"}, ${now}, ${now})`;
+    this.sql`INSERT INTO projects (slug, name, stage, idea, created_at, updated_at)
+      VALUES (${slug}, ${name}, ${"intake"}, ${idea}, ${now}, ${now})`;
     return true;
   }
 
@@ -69,6 +71,7 @@ export class CompanyAgent extends Agent<Env> {
       stage: r.stage as Stage,
       createdAt: r.created_at,
       updatedAt: r.updated_at,
+      idea: r.idea ?? undefined,
     }));
   }
 

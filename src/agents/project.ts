@@ -627,6 +627,25 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
     return { ok: true, value: { messages: this.messages(), reply } };
   }
 
+  /**
+   * CEO 在 Telegram 群发新想法且匹配到本项目时：记录消息、回复进展，并继续推进流水线。
+   * 停在门禁时只重申待批事项，不会绕过门禁。
+   */
+  async resumePipeline(text: string): Promise<Result<{ reply: string; kicked: boolean }>> {
+    if (!this.state.slug) return { ok: false, status: 404, error: "项目不存在" };
+    const trimmed = text.trim().slice(0, MAX_CHAT);
+    if (trimmed) {
+      this.addMessage("ceo", trimmed);
+      this.log("ceo", "向 Main 发消息", trimmed.slice(0, 200));
+    }
+    const reply = await this.mainReply(trimmed || undefined);
+    this.addMessage("main", reply);
+    this.log("main", "回复 CEO", reply.slice(0, 200));
+    if (this.state.job === "running") return { ok: true, value: { reply, kicked: false } };
+    await this.kickPlanner();
+    return { ok: true, value: { reply, kicked: true } };
+  }
+
   /** Main 把活交给 planner；planner 再按注册表派给 worker。 */
   private async kickPlanner(forceKeys?: string[]) {
     const engineeringFailed = this.engineering().status === "failed";
@@ -641,8 +660,11 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
     await this.queue("runHarness", { forceKeys: forceKeys ?? null });
   }
 
-  async runHarness(payload: { forceKeys: string[] | null }) {
+  async runHarness(payload: { forceKeys: string[] | null; budget?: number }) {
     const remaining = payload.forceKeys ? [...payload.forceKeys] : null;
+    // 子请求预算：每次 invocation 最多产出一份交接物，然后排队下一次 invocation。
+    // 单次 Worker 调用的子请求有上限，整条流水线挤在一次调用里会超限（研发启动失败）。
+    const budget = payload.budget ?? 24;
     try {
       for (let i = 0; i < 40; i++) {
         if (remaining && remaining.length === 0) {
@@ -684,7 +706,15 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
           }
           const next = stageAfterHandoffs(this.state.stage, this.present());
           if (next !== this.state.stage) await this.setStage(next, "planner", "本阶段交接物已齐");
-          continue;
+          // 一份交接物一次 invocation：排队继续，把子请求预算留给下一次调用。
+          if (budget > 1) {
+            await this.queue("runHarness", { forceKeys: remaining, budget: budget - 1 });
+            return;
+          }
+          this.patch({ job: "idle", jobLabel: null, currentWorker: null });
+          this.log("main", "本轮交接物产出已达上限", "其余交接物等下一次触发继续");
+          this.addMessage("main", await this.mainReply(undefined, { ...EMPTY, ...this.state, job: "idle", jobLabel: null }));
+          return;
         }
 
         if (plan.kind === "track") {
