@@ -110,6 +110,8 @@ npm run dev                       # 离线模式：http://localhost:8787
 
 Main 回复、Planner 决策、worker 决策和交接物生成走同一条回退链：先用 Workers AI；调用失败（未登录、额度用完、模型不可用）且配置了 `DEEPSEEK_KEY` 时改用 DeepSeek；DeepSeek 也失败或没配置时，决策回退到原有规则逻辑，交接物回退为模板占位稿。每次的实际通道和模型都写进审计记录或决策记录，流程不中断。规则逻辑保留为最后一级兜底。换模型改 `wrangler.jsonc` 的 `AI_MODEL`，DeepSeek 模型可用变量 `DEEPSEEK_MODEL` 覆盖（默认 `deepseek-chat`）。提示词里不放任何密钥。
 
+**调研岗联网搜索**：调研类交接物（想法卡、市场与竞品调研、竞品监控名单、竞品监控基线、可行性备忘录）生成前，先用 DeepSeek Search API（`POST https://api.deepseek.com/v1/tools/search`，用 `DEEPSEEK_KEY` 认证，搜索免费）按项目主题搜真实资料，注入 prompt 并要求模型用 `[标题](url)` 标注来源；搜索结果之外的信息仍按「待核实」处理，不得编造。搜索失败或没有结果时降级为无搜索生成（warning 记录在审计里），流程不中断；模板模式不搜索。
+
 ## 测试
 
 ```bash
@@ -128,7 +130,7 @@ npm run check       # 类型检查 + 测试 + wrangler deploy --dry-run（只打
 | `LLM_MODE` | 变量 | `workers-ai`（默认）或 `template` |
 | `AI_MODEL` | 变量 | Workers AI 模型 ID |
 | `NOTION_TOKEN` | 密钥，可选 | Notion 内部集成令牌。不配置就不同步 |
-| `DEEPSEEK_KEY` | 密钥，可选 | Workers AI 不可用时写交接物的备用模型 |
+| `DEEPSEEK_KEY` | 密钥，可选 | Workers AI 不可用时写交接物的备用模型；也是调研岗联网搜索（DeepSeek Search API，搜索本身免费）的认证 |
 | `CURSOR_API_KEY` | 密钥，可选 | 研发写代码用的 Cursor API key（需要 Cloud Agents 权限） |
 | `GITHUB_TOKEN` | 密钥，可选 | 在 `GITHUB_OWNER` 名下建仓的令牌（fine-grained PAT 需 Administration 写、Contents 写；自动合并还需 Pull requests 写、Checks 读）。不配置时由 CEO 建好仓库后在控制台填地址 |
 | `GITHUB_OWNER` | 变量 | 产品仓库所在 GitHub 账号，默认 `mon2026` |

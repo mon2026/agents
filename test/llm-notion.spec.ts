@@ -96,19 +96,21 @@ describe("交接物生成", () => {
     const r = await generateHandoff({ LLM_MODE: "workers-ai", AI: failingAi, DEEPSEEK_KEY: "ds-secret" }, def, ctx, fetcher);
     expect(r).toMatchObject({ content: "# DeepSeek 稿", source: "deepseek", model: "deepseek-chat" });
     expect(r.warning).toContain("exhausted");
-    expect(calls[0].url).toBe("https://api.deepseek.com/chat/completions");
-    expect((calls[0].init.headers as Record<string, string>).Authorization).toBe("Bearer ds-secret");
-    const body = JSON.parse(calls[0].init.body as string);
+    // 调研类交接物会先调搜索端点（这里返回的 JSON 没有 results，等于无结果），再调 chat
+    const chat = calls.find((c) => c.url === "https://api.deepseek.com/chat/completions")!;
+    expect(chat).toBeTruthy();
+    expect((chat.init.headers as Record<string, string>).Authorization).toBe("Bearer ds-secret");
+    const body = JSON.parse(chat.init.body as string);
     expect(body.model).toBe("deepseek-chat");
     expect(body.messages[0].content).toContain("竞品调研");
   });
 
-  it("Workers AI 正常时不调用 DeepSeek", async () => {
-    let called = false;
-    const fetcher = (async () => ((called = true), new Response("{}"))) as unknown as typeof fetch;
+  it("Workers AI 正常时不调用 DeepSeek chat（调研搜索端点除外）", async () => {
+    const urls: string[] = [];
+    const fetcher = (async (url: string) => ((urls.push(String(url)), new Response("{}")))) as unknown as typeof fetch;
     const r = await generateHandoff({ LLM_MODE: "workers-ai", AI: fakeAi(() => ({ response: "# 好" })), DEEPSEEK_KEY: "k" }, def, ctx, fetcher);
     expect(r.source).toBe("workers-ai");
-    expect(called).toBe(false);
+    expect(urls.some((u) => u.endsWith("/chat/completions"))).toBe(false);
   });
 
   it("两个模型都失败时回退为模板，并写明两边原因", async () => {

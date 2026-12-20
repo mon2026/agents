@@ -28,6 +28,8 @@ export interface HandoffDef {
   dependsOn: string[];
   /** 交给模型的额外写作要求。 */
   guidance: string;
+  /** 调研类交接物：生成前先联网搜索真实信息（DeepSeek Search API），失败降级不中断。 */
+  research?: boolean;
 }
 
 const FACT_RULE =
@@ -43,6 +45,7 @@ export const HANDOFFS: HandoffDef[] = [
     template: "idea-card",
     dependsOn: [],
     guidance: "只根据 CEO 想法原文写，不扩写成另一个产品。信息不足之处列入「待 CEO 确认的问题」。",
+    research: true,
   },
   {
     key: "competitor-research",
@@ -53,6 +56,7 @@ export const HANDOFFS: HandoffDef[] = [
     template: "competitor-research",
     dependsOn: ["idea-card"],
     guidance: `${FACT_RULE} 末尾「交给监控的初始名单」列 3 到 6 个名称。`,
+    research: true,
   },
   {
     key: "watchlist",
@@ -63,6 +67,7 @@ export const HANDOFFS: HandoffDef[] = [
     template: "watchlist",
     dependsOn: ["competitor-research"],
     guidance: `名单必须只来自竞品调研里的初始名单。${FACT_RULE}`,
+    research: true,
   },
   {
     key: "baseline",
@@ -73,6 +78,7 @@ export const HANDOFFS: HandoffDef[] = [
     template: "baseline",
     dependsOn: ["competitor-research", "watchlist"],
     guidance: `基线只记录监控名单内的对象。${FACT_RULE}`,
+    research: true,
   },
   {
     key: "feasibility",
@@ -83,6 +89,7 @@ export const HANDOFFS: HandoffDef[] = [
     template: "feasibility",
     dependsOn: ["idea-card", "competitor-research", "baseline"],
     guidance: "给出建议做、建议不做或建议先做更小验证之一，并明确写「本建议不是 CEO 决定」。",
+    research: true,
   },
   {
     key: "requirements-acceptance",

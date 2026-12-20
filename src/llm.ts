@@ -1,6 +1,7 @@
 import { roleTitle, type HandoffDef } from "./domain/catalog";
 import { workerById } from "./harness/registry";
 import type { HandoffSource } from "./domain/types";
+import { deepseekWebSearch, formatSearchResults } from "./external/deepseek-search";
 import { TEMPLATES } from "./templates.generated";
 
 export interface GenerationContext {
@@ -181,17 +182,38 @@ export async function generateHandoff(
   if (env.LLM_MODE === "template") {
     return { content: templateDraft(def, ctx, "当前为模板模式（LLM_MODE=template）"), source: "template", model: null };
   }
+  // 调研类交接物：先联网搜索真实信息（DeepSeek Search API），失败降级为无搜索生成，流程不中断。
+  let searchContext = "";
+  let searchNote: string | undefined;
+  if (def.research && env.DEEPSEEK_KEY) {
+    try {
+      const query = `${ctx.name}。背景：${ctx.idea.slice(0, 60)}`.slice(0, 120);
+      const results = await deepseekWebSearch(env, query, { count: 6, fetcher });
+      if (results.length) {
+        searchContext = `联网搜索到的真实资料（优先于写作要求里「无法联网」的限制；引用时必须用 [标题](url) 标注来源；资料里没有的信息仍按「待核实」处理，不得编造）：\n${formatSearchResults(results)}`;
+      } else {
+        searchNote = "联网搜索没有结果，本次未引用外部来源";
+      }
+    } catch (err) {
+      searchNote = `联网搜索失败（${err instanceof Error ? err.message : String(err)}），本次未引用外部来源`;
+    }
+  }
   const { system, user } = buildPrompt(def, ctx);
   const messages: Messages = [
     { role: "system", content: system },
-    { role: "user", content: user },
+    { role: "user", content: searchContext ? `${user}\n\n${searchContext}` : user },
   ];
   const failures: string[] = [];
 
   if (env.AI) {
     const model = env.AI_MODEL || DEFAULT_MODEL;
     try {
-      return { content: await runWorkersAi(env.AI, model, messages), source: "workers-ai", model };
+      return {
+        content: await runWorkersAi(env.AI, model, messages),
+        source: "workers-ai",
+        model,
+        warning: searchNote,
+      };
     } catch (err) {
       failures.push(`Workers AI 调用失败（${short(err)}）`);
     }
@@ -203,12 +225,17 @@ export async function generateHandoff(
     const model = env.DEEPSEEK_MODEL || DEFAULT_DEEPSEEK_MODEL;
     try {
       const content = await runDeepSeek(env.DEEPSEEK_KEY, model, messages, fetcher);
-      return { content, source: "deepseek", model, warning: `${failures.join("；")}，已改用 DeepSeek` };
+      return {
+        content,
+        source: "deepseek",
+        model,
+        warning: [failures.join("；"), searchNote].filter(Boolean).join("；") || undefined,
+      };
     } catch (err) {
       failures.push(`DeepSeek 调用失败（${short(err)}）`);
     }
   }
 
-  const reason = failures.join("；");
+  const reason = [...failures, searchNote].filter(Boolean).join("；");
   return { content: templateDraft(def, ctx, reason), source: "template", model: null, warning: reason };
 }
