@@ -1799,6 +1799,35 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
   }
 
   /**
+   * 补推：把已产出的需 CEO 过目交接物与当前待批门禁推到 TG 群。
+   * 用于旧版本产出的文档补推（当时还没有推送机制）、推送格式升级后重发带按钮的待批消息。
+   * 文档补推是显式操作，每次调用都会重发；待批门禁默认幂等（去重键一致时不重发），
+   * force 时清掉去重键强制按最新格式重发。
+   */
+  async telegramCatchup(input: { force?: boolean }): Promise<Result<{ docs: number; pendingPushed: boolean }>> {
+    try {
+      if (!this.state.slug) return { ok: false, status: 404, error: "项目不存在" };
+      let docs = 0;
+      for (const h of this.handoffs()) {
+        const def = HANDOFF_BY_KEY.get(h.key);
+        if (!def?.ceoReview) continue;
+        await this.pushHandoffToTelegram(def, h.content);
+        docs++;
+      }
+      if (input.force) this.patch({ telegramPendingKey: null });
+      await this.notifyTelegramPending();
+      this.log(
+        "system",
+        "补推 CEO 过目文档与待批门禁到 Telegram",
+        `${docs} 份文档${input.force ? "；待批门禁已强制按最新格式重发" : ""}`,
+      );
+      return { ok: true, value: { docs, pendingPushed: Boolean(this.state.telegramPendingKey) } };
+    } catch (err) {
+      return fail(err);
+    }
+  }
+
+  /**
    * 需 CEO 过目的交接物产出后推送 TG 群：摘要 + Notion 完整文档链接。
    * Telegram 单条上限 4096 字，摘要截断并给完整链接；推送失败不影响项目推进。
    */
