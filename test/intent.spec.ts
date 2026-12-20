@@ -36,6 +36,16 @@ describe("CEO 群消息意图识别（规则回退）", () => {
     expect(ruleMatchProject("调研一下跑付平台", projects)).toBeNull();
   });
 
+  it("通用措辞不算主题相似：新的调研请求不会被带同样措辞的旧项目误吸走", () => {
+    const withIdea: ProjectSummary[] = [
+      { slug: "paofu", name: "跑付平台", stage: "feasibility", createdAt: "", updatedAt: "", idea: "调研一下跑付平台" },
+    ];
+    // 「稳定币支付平台」和「跑付平台」只共享「付平/平台」，加上「调研一下」被剔除 → 不算相似
+    expect(ruleMatchProject("调研一下稳定币支付平台", withIdea)).toBeNull();
+    // 主题确实相同（项目名完整出现）仍匹配
+    expect(ruleMatchProject("继续调研跑付平台", withIdea)).toBe("paofu");
+  });
+
   it("LLM 判定：输出 JSON 时采用；解析失败回退规则", async () => {
     const fetcher = (async () =>
       new Response(
