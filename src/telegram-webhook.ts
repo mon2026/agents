@@ -62,26 +62,13 @@ async function handleMessage(message: TelegramMessage, env: Env): Promise<void> 
   const chatId = String(message.chat.id);
   const fromId = message.from ? String(message.from.id) : "";
   const text = (message.text ?? "").trim();
-  const bound = await boundChatId(env);
 
   if (text.startsWith("/bind") || text.startsWith("/start")) {
-    // 已绑定别的群时忽略，不响应陌生群。
-    if (bound && chatId !== bound) return;
-    const hq = await getAgentByName(env.CompanyAgent, "hq");
-    if (!env.TELEGRAM_CHAT_ID) await hq.setSetting(TELEGRAM_BIND_CHAT_KEY, chatId);
-    if (fromId) await hq.setSetting(TELEGRAM_CEO_USER_KEY, fromId);
-    await sendTelegramMessage({
-      env,
-      chatId,
-      text: "已绑定本群为 CEO 通知群，按钮批准只认本群里绑定的 CEO 用户。有待批事项时会推到这里。",
-    });
-    // 补推已有项目的待批事项（notifyTelegramPending 自己会去重）。
-    for (const p of (await hq.list()).slice(0, 10)) {
-      await (await getAgentByName(env.ProjectAgent, p.slug)).notifyTelegramPending();
-    }
+    await handleBind(chatId, fromId, env, text.startsWith("/start"));
     return;
   }
 
+  const bound = await boundChatId(env);
   if (!bound || chatId !== bound) return; // 其他 chat 一律忽略
 
   const m = /^@([a-z0-9-]+)\s+([\s\S]+)$/.exec(text);
@@ -107,6 +94,65 @@ async function handleMessage(message: TelegramMessage, env: Env): Promise<void> 
     chatId,
     text: r.ok ? `【${slug}】Main：${r.value.reply}` : `【${slug}】Main 没能回复：${r.error}`,
   });
+}
+
+/**
+ * /bind 绑定与换绑；/start 只打招呼，不改变绑定（防止 CEO 打开机器人私聊时被自动 /start 意外换绑）。
+ * 优先级：TELEGRAM_CHAT_ID secret 已设时以 secret 为准，/bind 不能换绑；
+ * 未设时 /bind 首次可绑定任意群，之后只有已记录的 CEO 用户能换绑到新群，其他用户一律拒绝。
+ */
+async function handleBind(chatId: string, fromId: string, env: Env, isStart: boolean): Promise<void> {
+  const hq = await getAgentByName(env.CompanyAgent, "hq");
+  const storedChat = await hq.getSetting(TELEGRAM_BIND_CHAT_KEY);
+  const ceoUser = await hq.getSetting(TELEGRAM_CEO_USER_KEY);
+  const bound = env.TELEGRAM_CHAT_ID ?? storedChat;
+  const say = (text: string) => sendTelegramMessage({ env, chatId, text });
+  const confirmAndCatchUp = async (text: string) => {
+    await say(text);
+    // 补推已有项目的待批事项（notifyTelegramPending 自己会去重）。
+    for (const p of (await hq.list()).slice(0, 10)) {
+      await (await getAgentByName(env.ProjectAgent, p.slug)).notifyTelegramPending();
+    }
+  };
+
+  if (isStart) {
+    // /start 只打招呼，不改变绑定（避免 CEO 打开机器人私聊时被自动 /start 意外换绑）。
+    if (!bound || chatId === bound) {
+      return void (await say(
+        bound
+          ? "本群已绑定为 CEO 通知群。有待批事项会推到这里；换群请由 CEO 在新群发 /bind。"
+          : "你好！把机器人拉进 CEO 群后，由 CEO 在群里发 /bind 绑定本群。",
+      ));
+    }
+    return void (await say("本群未绑定。只有绑定的 CEO 能换绑：请让 CEO 在本群发 /bind。"));
+  }
+
+  if (env.TELEGRAM_CHAT_ID) {
+    if (chatId === env.TELEGRAM_CHAT_ID) {
+      if (ceoUser && fromId !== ceoUser) return void (await say("只有绑定的 CEO 能更改绑定。"));
+      if (fromId) await hq.setSetting(TELEGRAM_CEO_USER_KEY, fromId);
+      return void (await confirmAndCatchUp("已确认本群（TELEGRAM_CHAT_ID 指定）为 CEO 通知群，按钮批准只认本群里绑定的 CEO 用户。"));
+    }
+    return void (await say("绑定由 TELEGRAM_CHAT_ID secret 指定，/bind 不能换绑；要换群请更新该 secret。"));
+  }
+
+  if (!storedChat) {
+    await hq.setSetting(TELEGRAM_BIND_CHAT_KEY, chatId);
+    if (fromId) await hq.setSetting(TELEGRAM_CEO_USER_KEY, fromId);
+    return void (await confirmAndCatchUp("已绑定本群为 CEO 通知群，按钮批准只认本群里绑定的 CEO 用户。有待批事项时会推到这里。"));
+  }
+
+  if (chatId === storedChat) {
+    if (ceoUser && fromId !== ceoUser) return void (await say("只有绑定的 CEO 能更改绑定。"));
+    if (fromId) await hq.setSetting(TELEGRAM_CEO_USER_KEY, fromId);
+    return void (await confirmAndCatchUp("本群已是 CEO 通知群。"));
+  }
+
+  if (fromId && ceoUser && fromId === ceoUser) {
+    await hq.setSetting(TELEGRAM_BIND_CHAT_KEY, chatId);
+    return void (await confirmAndCatchUp("已把 CEO 通知群切换到本群，旧群已失效。有待批事项会推到这里。"));
+  }
+  return void (await say("本群未绑定。只有绑定的 CEO 能换绑：请让 CEO 在本群发 /bind。"));
 }
 
 async function handleCallback(query: TelegramCallbackQuery, env: Env): Promise<void> {
