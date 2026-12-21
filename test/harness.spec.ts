@@ -325,12 +325,12 @@ describe("工作指令：CEO 的具体工作要求直接派岗执行", () => {
   const order = (text: string, seq = 1) => ({ seq, at: "", fromActor: "ceo-telegram", kind: "work-order" as const, text, status: "queued" as const });
 
   it("排队的工作指令 → intent-work 派岗，阶段内调研不需要门禁", () => {
-    const plan = planNext(input({ ...base, intents: [order("再去详细调研 alert 的详细技术方案")] }));
+    const plan = planNext(input({ ...base, slug: "alert", intents: [order("再去详细调研 alert 的详细技术方案")] }));
     expect(plan.kind).toBe("intent-work");
     if (plan.kind === "intent-work") {
       expect(plan.intentSeq).toBe(1);
       expect(plan.workerId).toBe("engineering"); // 技术/方案类给研发
-      expect(plan.title).toContain("技术方案");
+      expect(plan.title).toBe("详细技术方案（工作指令）"); // 请求措辞清理干净，无「再/调研」残留
     }
   });
 
@@ -427,6 +427,15 @@ describe("对外动作失败后 Planner 回炉", () => {
       expect(plan.activity).toContain("自动修正后重试");
       expect(plan.activity).toContain("404");
       expect(plan.activity).toContain("1/3");
+    }
+  });
+
+  it("手动重试把计数刷到上限之外时，展示按上限封顶（不显示 4/3）", () => {
+    const plan = planNext(input({ ...approved, executions: { public_deploy: { ...failedDeploy, retries: 4 } } }));
+    expect(plan.kind).toBe("wait-ceo");
+    if (plan.kind === "wait-ceo") {
+      expect(plan.report).toContain("已重试 3/3");
+      expect(plan.report).not.toContain("4/3");
     }
   });
 

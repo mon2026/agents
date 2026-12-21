@@ -86,7 +86,14 @@ async function handleMessage(message: TelegramMessage, env: Env): Promise<void> 
   if (m) {
     const slug = m[1];
     const body = m[2].trim();
-    if (!projects.some((p) => p.slug === slug)) return void (await say(`没有项目 ${slug}。`));
+    if (!projects.some((p) => p.slug === slug)) {
+      // @机器人名（Telegram 机器人用户名以 bot 结尾）不是项目 slug：去掉提及按普通消息处理
+      if (/bot/i.test(slug)) {
+        await handleMessage({ ...message, text: body }, env);
+        return;
+      }
+      return void (await say(`没有项目 ${slug}。发「@项目slug 消息」可指定项目对话。`));
+    }
     const r = await (await getAgentByName(env.ProjectAgent, slug)).talkToMain(body);
     await say(r.ok ? `【${slug}】Main：${r.value.reply}` : `【${slug}】Main 没能回复：${r.error}`);
     return;
