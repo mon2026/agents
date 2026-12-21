@@ -151,7 +151,7 @@ describe("LLM 决策回退与门禁", () => {
   it("planner 这种非法 kind 对不上唯一合法项时先重试，重试给出合法 JSON 后走模型决策", async () => {
     const buildReady = input({
       stage: "build",
-      present: new Set(["idea-card", "competitor-research", "watchlist", "baseline", "feasibility"]),
+      present: new Set(["idea-card", "competitor-research", "watchlist", "baseline", "feasibility", "requirements-acceptance"]),
       decisions: [{ id: "D1", outcome: "做", note: "批准开发", decidedAt: "", recordedBy: "ceo-console" }],
     });
     expect(legalPlans(buildReady).length).toBeGreaterThan(1);
@@ -226,7 +226,7 @@ describe("LLM 决策回退与门禁", () => {
       },
       input({
         stage: "build",
-        present: new Set(["idea-card", "competitor-research", "watchlist", "baseline", "feasibility"]),
+        present: new Set(["idea-card", "competitor-research", "watchlist", "baseline", "feasibility", "requirements-acceptance"]),
         decisions: [{ id: "D1", outcome: "做", note: "批准开发", decidedAt: "", recordedBy: "ceo-console" }],
       }),
       { name: "示例", idea: "想法" },

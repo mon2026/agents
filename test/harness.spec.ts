@@ -51,12 +51,32 @@ describe("planner 按进展派工", () => {
     expect(plan).toMatchObject({ kind: "handoff", workerId: "product", key: "idea-card" });
   });
 
-  it("可行性阶段按依赖派调研、监控，再回到产品经理", () => {
+  it("可行性阶段按依赖派调研，再回到产品经理；监控不在可行性阶段", () => {
     expect(nextHandoff(input({ stage: "feasibility", present: new Set(["idea-card"]) }))?.role).toBe("research");
-    expect(nextHandoff(input({ stage: "feasibility", present: new Set(["idea-card", "competitor-research"]) }))?.key).toBe("watchlist");
+    expect(nextHandoff(input({ stage: "feasibility", present: new Set(["idea-card", "competitor-research"]) }))?.key).toBe("feasibility");
     expect(
-      nextHandoff(input({ stage: "feasibility", present: new Set(["idea-card", "competitor-research", "watchlist", "baseline"]) }))?.key,
-    ).toBe("feasibility");
+      nextHandoff(input({ stage: "feasibility", present: new Set(["idea-card", "competitor-research", "feasibility"]) })),
+    ).toBeNull();
+  });
+
+  it("运营阶段才建立竞品长期监控：名单→基线→周报", () => {
+    const base = { stage: "operate" as const, decisions: [d1("做")] };
+    expect(nextHandoff(input({ ...base, present: new Set(["idea-card", "competitor-research", "feasibility"]) }))?.key).toBe("watchlist");
+    expect(
+      nextHandoff(input({ ...base, present: new Set(["idea-card", "competitor-research", "watchlist"]) }))?.key,
+    ).toBe("baseline");
+    expect(
+      nextHandoff(input({ ...base, present: new Set(["idea-card", "competitor-research", "watchlist", "baseline"]) }))?.key,
+    ).toBe("weekly-report");
+    expect(
+      nextHandoff(
+        input({ ...base, present: new Set(["idea-card", "competitor-research", "watchlist", "baseline", "weekly-report"]) }),
+      ),
+    ).toBeNull();
+    // 未上线运营（还在可行性）不派监控
+    expect(
+      nextHandoff(input({ stage: "feasibility", present: new Set(["idea-card", "competitor-research", "feasibility"]) })),
+    ).toBeNull();
   });
 
   it("可行性完成后停下来等 CEO，不派研发", () => {

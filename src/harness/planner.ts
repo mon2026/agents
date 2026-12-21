@@ -5,7 +5,7 @@ import type { ExternalExecution } from "../external";
 import { SOCIAL_CHANNELS } from "../external/social-channels";
 import { WORKERS, workerById } from "./registry";
 
-export type GenerationStage = "intake" | "feasibility" | "build";
+export type GenerationStage = "intake" | "feasibility" | "build" | "operate";
 
 export interface PlannerInput {
   stage: Stage;
@@ -79,7 +79,8 @@ function workStages(stage: Stage, decisions: Decision[]): GenerationStage[] {
   if (stage === "intake") return ["intake"];
   if (stage === "feasibility") return ["feasibility"];
   if (isApproved(decisions, "D1") && (stage === "build" || stage === "ceo-external" || stage === "operate")) {
-    return ["build"];
+    // 竞品长期监控（名单/基线/周报）等运营期交接物，等产品公开上线运营（operate）后再做。
+    return stage === "operate" ? ["build", "operate"] : ["build"];
   }
   return [];
 }

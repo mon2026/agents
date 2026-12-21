@@ -139,22 +139,20 @@ describe("想法登记", () => {
 describe("从想法到 CEO 门禁的完整链路", () => {
   const slug = "invoice-reminder";
 
-  it("提交想法后自动产出想法卡、竞品调研、监控名单与基线、可行性备忘录，并停在 D1", async () => {
+  it("提交想法后自动产出想法卡、竞品调研、可行性备忘录（监控移到运营阶段），并停在 D1", async () => {
     const r = await submit(slug);
     expect(r.status).toBe(201);
     expect(r.body.stage).toBe("intake");
 
     const s = await waitFor(slug, "feasibility");
-    expect(s.handoffs.map((h) => h.key).sort()).toEqual(
-      ["baseline", "competitor-research", "feasibility", "idea-card", "watchlist"].sort(),
-    );
+    expect(s.handoffs.map((h) => h.key).sort()).toEqual(["competitor-research", "feasibility", "idea-card"].sort());
     expect(s.pending).toEqual(["D1"]);
     for (const h of s.handoffs) {
       expect(h.content).toContain(`\`${slug}\``);
       expect(h.content).toContain("草稿，未经 CEO 批准不得对外使用");
     }
     const roles = new Set(s.handoffs.map((h) => h.role));
-    expect([...roles].sort()).toEqual(["monitor", "product", "research"]);
+    expect([...roles].sort()).toEqual(["product", "research"]);
     expect(s.workspace["STATUS.md"]).toContain("等待 CEO 决定 D1");
     expect(s.workspace["README.md"]).toContain("GitHub 待建");
     expect(s.harness.main.status).toBe("waiting");
@@ -169,7 +167,7 @@ describe("从想法到 CEO 门禁的完整链路", () => {
     expect(s.plannerReasoning.planKind).toBe("wait-ceo");
     expect(s.plannerReasoning.why).toContain("D1");
     expect(s.plannerHistory.length).toBeGreaterThan(0);
-    expect(s.invocations.map((i) => i.workerId)).toEqual(expect.arrayContaining(["product", "research", "monitor"]));
+    expect(s.invocations.map((i) => i.workerId)).toEqual(expect.arrayContaining(["product", "research"]));
     expect(s.invocations.every((i) => i.status === "succeeded" && i.input && i.output)).toBe(true);
     expect(s.invocations[0].startedAt <= s.invocations.at(-1)!.startedAt).toBe(true);
   });
@@ -239,8 +237,8 @@ describe("从想法到 CEO 门禁的完整链路", () => {
     const s = await waitFor(slug, "ceo-external");
     const keys = new Set(s.handoffs.map((h) => h.key));
     for (const def of handoffsForStage("build")) expect(keys.has(def.key)).toBe(true);
-    expect(s.handoffs.length).toBe(20);
-    expect(new Set(s.handoffs.map((h) => h.role)).size).toBe(9);
+    expect(s.handoffs.length).toBe(17); // 监控类（名单/基线/周报）移到运营阶段，不在 build 产出
+    expect(new Set(s.handoffs.map((h) => h.role)).size).toBe(8);
     expect(s.handoffs.some((h) => h.key === "marketing-plan")).toBe(true);
     expect(s.pending).toEqual([]);
     expect(s.pending).not.toContain("D2");
@@ -915,14 +913,15 @@ describe("Telegram 群聊与门禁批准", () => {
     // 绑定群（幂等：已绑定同一群时只是重申 CEO 用户）
     expect((await tgUpdate(tgMessage(9099, -100777, 42, "/bind"))).status).toBe(200);
     await readyForPublicDeploy(slug);
-    // ceoReview 交接物（想法卡/竞品调研/监控名单/基线/可行性/需求验收）产出即推群，带 Notion 完整文档链接
+    // ceoReview 交接物（想法卡/竞品调研/可行性/需求验收）产出即推群，带 Notion 完整文档链接
+    // （竞品监控名单/基线移到运营阶段，D2 批准上线后才产出）
     let docs: SentMessage[] = [];
     for (let i = 0; i < 80; i++) {
       docs = (await sentMessages(slug)).filter((m) => m.text.includes("请 CEO 过目"));
-      if (docs.length >= 6) break;
+      if (docs.length >= 4) break;
       await new Promise((r) => setTimeout(r, 100));
     }
-    expect(docs.length).toBe(6);
+    expect(docs.length).toBe(4);
     expect(docs[0].text).toContain("产品经理交出「想法卡」");
     // HTML 渲染：parse_mode、slug 与行内代码点按复制、无裸露 Markdown 符号、Notion 链接可点
     expect(docs[0]).toMatchObject({ parse_mode: "HTML" });
@@ -1049,26 +1048,26 @@ describe("Telegram 群聊与门禁批准", () => {
     const slug = "tg-catchup";
     await submit(slug);
     await waitFor(slug, "feasibility");
-    // v38 产出时已推 5 份 ceoReview 文档（想法卡+4 份 feasibility）和 1 条 D1 待批
+    // 产出时已推 3 份 ceoReview 文档（想法卡+竞品调研+可行性）和 1 条 D1 待批
     let docs: SentMessage[] = [];
     for (let i = 0; i < 80; i++) {
       docs = (await sentMessages(slug)).filter((m) => m.text.includes("请 CEO 过目"));
-      if (docs.length >= 5) break;
+      if (docs.length >= 3) break;
       await new Promise((r) => setTimeout(r, 100));
     }
-    expect(docs.length).toBe(5);
-    // 补推（默认幂等）：文档重发；待批去重键一致（v38 已按新格式推过）不重发
+    expect(docs.length).toBe(3);
+    // 补推（默认幂等）：文档重发；待批去重键一致（已按新格式推过）不重发
     const r = await call(`/projects/${slug}/telegram-catchup`, { body: {} });
     expect(r.status).toBe(200);
-    expect(r.body.docs).toBe(5);
+    expect(r.body.docs).toBe(3);
     expect(r.body.pendingPushed).toBe(true);
     let after: SentMessage[] = [];
     for (let i = 0; i < 80; i++) {
       after = await sentMessages(slug);
-      if (after.filter((m) => m.text.includes("请 CEO 过目")).length >= 10) break;
+      if (after.filter((m) => m.text.includes("请 CEO 过目")).length >= 6) break;
       await new Promise((r) => setTimeout(r, 100));
     }
-    expect(after.filter((m) => m.text.includes("请 CEO 过目")).length).toBe(10);
+    expect(after.filter((m) => m.text.includes("请 CEO 过目")).length).toBe(6);
     expect(after.filter((m) => m.text.includes("等待 CEO 批准")).length).toBe(1);
     // 补推（force）：待批门禁强制按最新格式重发，带批准/拒绝按钮
     const forced = await call(`/projects/${slug}/telegram-catchup`, { body: { force: true } });
@@ -1079,7 +1078,7 @@ describe("Telegram 群聊与门禁批准", () => {
       if (forcedMsgs.filter((m) => m.text.includes("等待 CEO 批准")).length >= 2) break;
       await new Promise((r) => setTimeout(r, 100));
     }
-    expect(forcedMsgs.filter((m) => m.text.includes("请 CEO 过目")).length).toBe(15);
+    expect(forcedMsgs.filter((m) => m.text.includes("请 CEO 过目")).length).toBe(9);
     const pend = forcedMsgs.filter((m) => m.text.includes("等待 CEO 批准"));
     expect(pend.length).toBe(2);
     expect(pend.at(-1)!.reply_markup!.inline_keyboard[0].map((b) => b.callback_data)).toEqual([
@@ -1091,6 +1090,34 @@ describe("Telegram 群聊与门禁批准", () => {
     const s = await snapshot(slug);
     expect(s.decisions.at(-1)).toMatchObject({ id: "D1", outcome: "做", recordedBy: "ceo-telegram" });
     expect(s.project.stage).toBe("build");
+  });
+
+  it("D2 批准上线运营后，竞品长期监控（名单/基线/周报）才开始建立并推群", async () => {
+    const slug = "tg-monitor-operate";
+    await readyForPublicDeploy(slug);
+    expect((await snapshot(slug)).handoffs.map((h) => h.key)).not.toContain("watchlist");
+    expect((await decide(slug, { id: "D2", outcome: "批准", note: "公开上线" })).status).toBe(200);
+    await waitForDeploy(slug, ["succeeded"]);
+    let s = await snapshot(slug);
+    for (let i = 0; i < 80; i++) {
+      s = await snapshot(slug);
+      if (s.handoffs.some((h) => h.key === "weekly-report")) break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    const keys = s.handoffs.map((h) => h.key);
+    for (const k of ["watchlist", "baseline", "weekly-report"]) expect(keys).toContain(k);
+    expect(s.audit.some((a) => a.event === "进入运营，开始建立竞品长期监控")).toBe(true);
+    // 监控名单/基线（ceoReview）推群，带 Notion 链接
+    let docs: SentMessage[] = [];
+    for (let i = 0; i < 80; i++) {
+      docs = (await sentMessages(slug)).filter(
+        (m) => m.text.includes("请 CEO 过目") && (m.text.includes("交出「竞品监控名单与节奏」") || m.text.includes("交出「竞品监控基线」")),
+      );
+      if (docs.length >= 2) break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    expect(docs.length).toBe(2);
+    expect(docs.every((m) => m.parse_mode === "HTML")).toBe(true);
   });
 
   it("CEO 配好令牌后可注册 webhook；setup 需要 CEO 令牌", async () => {
