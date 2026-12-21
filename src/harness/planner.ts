@@ -28,6 +28,7 @@ export type Plan =
   | { kind: "handoff"; workerId: string; key: string; title: string }
   | { kind: "engineering-start"; report: string }
   | { kind: "intent-fix"; intentSeq: number; report: string }
+  | { kind: "intent-work"; intentSeq: number; workerId: string; title: string; report: string }
   | { kind: "track"; workerId: string; activity: string }
   | { kind: "wait-ceo"; pending: string[]; report: string }
   | { kind: "wait-worker"; workerId: string; activity: string }
@@ -89,6 +90,26 @@ function depsReady(def: HandoffDef, present: ReadonlySet<string>): boolean {
   return def.dependsOn.every((k) => present.has(k));
 }
 
+/** 从工作指令原文定岗位与文档标题：调研/数据类给竞品调研，技术/方案类给研发，其余给产品经理。 */
+export function workOrderTarget(text: string): { workerId: string; title: string } {
+  const workerId = /(技术|架构|实现|接口|性能|部署)/.test(text)
+    ? "engineering"
+    : /(竞品|市场|对手|行业|数据|价格|定价)/.test(text)
+      ? "research"
+      : /(调研|研究|分析|评估|调查)/.test(text)
+        ? "research"
+        : "product";
+  const cleaned = text
+    // 项目 slug（小写连字符 id）与请求措辞去掉，留下指令的核心交付物做标题
+    .replace(/[a-z][a-z0-9]*(?:-[a-z0-9]+)+/gi, "")
+    .replace(/((再去|再|请|帮我|麻烦|详细|深入|仔细|一下?)+)?(调研|研究|分析|评估|调查|查|核实|补充|深化|细化|写|出|整理|对比)一下?/g, "")
+    .replace(/(的|了|去)/g, "")
+    .replace(/\s+/g, "")
+    .slice(0, 24);
+  const title = cleaned.length >= 4 ? `${cleaned}（工作指令）` : `CEO 工作指令（${text.slice(0, 16)}…）`;
+  return { workerId, title };
+}
+
 /** 当前阶段里前置已齐、可以交给 worker 的交接物。角色来自注册表，不写死名单。 */
 export function readyHandoffs(input: PlannerInput): HandoffDef[] {
   const stages = new Set(workStages(input.stage, input.decisions));
@@ -147,6 +168,21 @@ export function planNext(input: PlannerInput): Plan {
       kind: "intent-fix",
       intentSeq: fixIntent.seq,
       report: `按修复意图 #${fixIntent.seq} 把生产问题交回研发修复：${fixIntent.text.slice(0, 120)}`,
+    };
+  }
+
+  // 工作指令优先：CEO/岗位对已有项目提出的具体工作要求（深入调研某主题、补充文档、查数据等）。
+  // 阶段内调研/文档深化不需要门禁，Planner 直接派岗执行并产出文档；涉及开发/对外/花钱的
+  // 要求会写进文档但不在这一步执行（那些仍走门禁）。
+  const workIntent = (input.intents ?? []).find((i) => i.status === "queued" && i.kind === "work-order");
+  if (workIntent) {
+    const { workerId, title } = workOrderTarget(workIntent.text);
+    return {
+      kind: "intent-work",
+      intentSeq: workIntent.seq,
+      workerId,
+      title,
+      report: `按工作指令 #${workIntent.seq} 派${workerById(workerId)?.title ?? workerId}产出「${title}」：${workIntent.text.slice(0, 100)}`,
     };
   }
 
@@ -454,6 +490,7 @@ function nextActionOf(plan: Plan): { workerId: string | null; action: string } {
   }
   if (plan.kind === "engineering-start") return { workerId: "engineering", action: plan.report };
   if (plan.kind === "intent-fix") return { workerId: "engineering", action: plan.report };
+  if (plan.kind === "intent-work") return { workerId: plan.workerId, action: plan.report };
   if (plan.kind === "track" || plan.kind === "wait-worker") {
     return { workerId: plan.workerId, action: plan.activity };
   }
@@ -465,6 +502,9 @@ function whyOf(plan: Plan, input: PlannerInput): string {
   if (plan.kind === "stopped") return "项目已停止，Planner 不再选 worker。";
   if (plan.kind === "intent-fix") {
     return "意图队列里有修复意图（岗位执行中发现缺陷/线上报错），项目已上线且研发空闲，所以跨角色把问题交回研发修复，修复后测试并重新部署。";
+  }
+  if (plan.kind === "intent-work") {
+    return "意图队列里有 CEO/岗位的工作指令：阶段内的调研、文档深化不需要门禁，Planner 直接派对应岗位产出交付文档；涉及开发、对外、花钱的要求只写进文档，执行仍走门禁。";
   }
   if (plan.kind === "handoff") {
     const def = HANDOFF_BY_KEY.get(plan.key);

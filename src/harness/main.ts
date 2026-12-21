@@ -81,10 +81,19 @@ export interface ChatMessage {
   text: string;
 }
 
-function pendingLine(pending: string[]): string {
+/** 想用聊天做门禁批准/拒绝的措辞：只有这类消息才提醒「对话不能代替门禁」。 */
+export const GATE_DECISION_RE = /(批准|同意|批一下|准了|通过|不批|不批准|拒绝|驳回|否了|准许)/;
+
+function pendingLine(pending: string[], ceoText?: string): string {
   if (!pending.length) return "当前没有待你批准的事项。";
   const titles = pending.map((id) => `${id} ${DECISION_TITLES[id as DecisionId] ?? ""}`.trim());
-  return `待你批准：${titles.join("、")}。请在下方「等待 CEO 拍板」点批准，对话不能代替门禁。`;
+  const list = `待你批准：${titles.join("、")}。`;
+  // 只有 CEO 想用聊天直接批准/拒绝时才强调对话不能代替门禁；
+  // 工作指令、进展询问等普通消息只告知哪里可以批，不说这句话。
+  if (ceoText && GATE_DECISION_RE.test(ceoText)) {
+    return `${list}对话不能代替门禁：请在 Telegram 群点「批准/拒绝」按钮，或到控制台「等待 CEO 拍板」正式决定。`;
+  }
+  return `${list}可在 Telegram 群点按钮或到控制台「等待 CEO 拍板」决定。`;
 }
 
 function nextLine(reasoning: PlannerReasoning, reasonText: string | null): string {
@@ -118,7 +127,7 @@ export function replyToCeo(
   const lines = [
     ceoText?.trim() ? `收到：「${ceoText.trim()}」。` : `我是 Main，只和你沟通项目「${project.name}」。`,
     `进展：${report.summary}`,
-    pendingLine(report.pending),
+    pendingLine(report.pending, ceoText),
     nextLine(reasoning, reasonText && report.summary.includes(reasonText) ? reasonText : null),
   ];
   const shown = lines.join("\n");

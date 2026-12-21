@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ProjectSummary } from "../src/domain/types";
-import { classifyCeoMessage, extractActionableIntents, ruleMatchProject } from "../src/harness/intent";
+import { classifyCeoMessage, extractActionableIntents, ruleIntent, ruleMatchProject } from "../src/harness/intent";
 import type { LlmEnv } from "../src/llm";
 
 const projects: ProjectSummary[] = [
@@ -67,6 +67,16 @@ describe("CEO 群消息意图识别（规则回退）", () => {
     expect(ruleMatchProject("调研一下稳定币支付平台", withIdea)).toBeNull();
     // 主题确实相同（项目名完整出现）仍匹配
     expect(ruleMatchProject("继续调研跑付平台", withIdea)).toBe("paofu");
+  });
+
+  it("工作指令：点名项目 + 具体交付要求（规则回退）", () => {
+    const d = ruleIntent("再去详细调研 alert 的详细技术方案", projects);
+    expect(d.intent).toEqual({ kind: "work-order", matchedSlug: "alert" });
+    const byName = ruleIntent("帮我补充做一个加密货币插针监控的定价数据报告", projects);
+    expect(byName.intent).toEqual({ kind: "work-order", matchedSlug: "alert" });
+    // 单纯「调研一下某项目」仍是续接/新想法，不是工作指令
+    const plain = ruleIntent("调研一下插针监控", projects);
+    expect(plain.intent.kind).not.toBe("work-order");
   });
 
   it("LLM 判定：输出 JSON 时采用；解析失败回退规则", async () => {

@@ -15,7 +15,8 @@ export type CeoIntent =
   | { kind: "progress" }
   | { kind: "new-idea"; topic: string; matchedSlug: string | null }
   | { kind: "continue"; matchedSlug: string }
-  | { kind: "redirect"; matchedSlug: string };
+  | { kind: "redirect"; matchedSlug: string }
+  | { kind: "work-order"; matchedSlug: string };
 
 export interface IntentDecision {
   intent: CeoIntent;
@@ -32,6 +33,9 @@ const NEW_IDEA_RE =
 const REDIRECT_RE = /(指的是|意思[是]|不是[^，。]*而是|方向(改|是|调整|明确)|改成|应该是|其实是|重新定义|重新理解|准确[的得]说|换句话说)/;
 /** 让已有项目继续推进的行动指令。 */
 const CONTINUE_RE = /^(开始|继续|接着|推进|动手|开工|做完|把它做完|继续做|接着做|按这个方向|就按|就这么)/;
+/** 对已有项目的具体工作要求：点名项目 + 工作动词 + 具体交付物/深化措辞（区别于单纯「继续推进」）。 */
+const WORK_ORDER_VERB_RE = /(调研|研究|分析|评估|调查|查|核实|补充|深化|细化|写|出|整理|对比|测试|验证)/;
+const WORK_ORDER_OBJECT_RE = /(方案|文档|数据|报告|名单|对比|清单|细节|深入|详细|再|补)/;
 
 /** 规则回退：项目名/slug 直接出现在消息里，或与项目名/想法有足够的关键词重合。 */
 const GENERIC_GRAMS = new Set([
@@ -81,7 +85,7 @@ function stripTopic(text: string): string {
     .trim();
 }
 
-function ruleIntent(text: string, projects: ProjectSummary[]): IntentDecision {
+export function ruleIntent(text: string, projects: ProjectSummary[]): IntentDecision {
   if (LIST_RE.test(text)) {
     return { intent: { kind: "list-projects" }, source: "rule-fallback", model: null, reason: "消息是要项目列表" };
   }
@@ -103,6 +107,22 @@ function ruleIntent(text: string, projects: ProjectSummary[]): IntentDecision {
       source: "rule-fallback",
       model: null,
       reason: `消息是让项目 ${matched} 继续推进的行动指令`,
+    };
+  }
+  // 工作指令：点名某个已有项目（名字或 slug），要求岗位实际做一件具体的事
+  // （深入调研某主题、补充某文档、查某数据、出某方案）。区别于「继续推进」：
+  // 这里要有具体交付物或深化措辞，而不只是让项目按原计划走。
+  const explicit = projects.find(
+    (p) =>
+      (p.name.length >= 2 && text.includes(p.name)) ||
+      new RegExp(`(^|[^a-z0-9])${p.slug}([^a-z0-9]|$)`).test(text),
+  );
+  if (explicit && WORK_ORDER_VERB_RE.test(text) && WORK_ORDER_OBJECT_RE.test(text)) {
+    return {
+      intent: { kind: "work-order", matchedSlug: explicit.slug },
+      source: "rule-fallback",
+      model: null,
+      reason: `消息点名了项目 ${explicit.slug} 并要求做一件具体的工作`,
     };
   }
   if (NEW_IDEA_RE.test(text)) {
@@ -155,6 +175,10 @@ function parseLlmIntent(raw: string, projects: ProjectSummary[]): IntentDecision
     if (!matchedSlug) return null;
     return { intent: { kind: "continue", matchedSlug }, source: "llm", model: null, reason: reason || `消息是让项目 ${matchedSlug} 继续推进` };
   }
+  if (parsed.intent === "work-order") {
+    if (!matchedSlug) return null;
+    return { intent: { kind: "work-order", matchedSlug }, source: "llm", model: null, reason: reason || `消息是对项目 ${matchedSlug} 的具体工作要求` };
+  }
   if (parsed.intent === "new-idea") {
     const topic = (parsed.topic ?? "").trim().slice(0, 80);
     if (!topic) return null;
@@ -195,10 +219,10 @@ export async function classifyCeoMessage(
       content: [
         `CEO 消息：「${text}」`,
         projects.length ? `已有项目：\n${catalog}` : "还没有任何项目。",
-        "意图只能是：new-idea（新想法/调研/开发请求，想启动一件和已有项目都不同的事）、redirect（对某个已有项目的方向澄清或修改，比如「X 指的是 Y」「不是 A 是 B」「改成 Z」，或在此基础上让项目按新理解重做）、continue（让某个已有项目继续推进的行动指令，比如「开始」「继续」「接着做」）、progress（纯查进展/闲聊/其他）、list-projects（要项目列表）。",
+        "意图只能是：new-idea（新想法/调研/开发请求，想启动一件和已有项目都不同的事）、redirect（对某个已有项目的方向澄清或修改，比如「X 指的是 Y」「不是 A 是 B」「改成 Z」，或在此基础上让项目按新理解重做）、continue（让某个已有项目按原计划继续推进的行动指令，比如「开始」「继续」「接着做」）、work-order（对某个已有项目提出的具体工作要求：要岗位实际去做一件新的事并给出交付物，比如「深入调研某主题」「补充/深化某份文档」「查某项数据」「出某份方案」——区别于 continue 只是让项目按原计划走）、progress（纯查进展/闲聊/其他）、list-projects（要项目列表）。",
         "如果是 new-idea：topic 是这件事的简短名字（去掉「调研一下」「做个」这类动词）；matched_slug 留空。",
-        "如果是 redirect 或 continue：matched_slug 是目标项目的 slug（redirect 拿不准目标时选最近更新的项目），没有合适项目就改判 progress。",
-        "输出格式：{\"intent\":\"new-idea|redirect|continue|progress|list-projects\",\"topic\":\"...\",\"matched_slug\":\"...\",\"reason\":\"一句话理由\"}",
+        "如果是 redirect、continue 或 work-order：matched_slug 是目标项目的 slug（redirect 拿不准目标时选最近更新的项目），没有合适项目就改判 progress。",
+        "输出格式：{\"intent\":\"new-idea|redirect|continue|work-order|progress|list-projects\",\"topic\":\"...\",\"matched_slug\":\"...\",\"reason\":\"一句话理由\"}",
       ].join("\n"),
     },
   ], fetcher);

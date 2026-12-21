@@ -335,6 +335,27 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
     }
   }
 
+  /** CEO 对本项目的工作指令：进 Planner 意图队列，由 Planner 派岗执行并产出交付文档。 */
+  async submitWorkOrder(input: { text: string; fromActor?: string }): Promise<Result<{ seq: number; reply: string }>> {
+    try {
+      if (!this.state.slug) return { ok: false, status: 404, error: "项目不存在" };
+      if (this.state.stage === "stopped") return { ok: false, status: 409, error: "项目已停止" };
+      const text = input.text.trim().slice(0, 2000);
+      if (!text) return { ok: false, status: 400, error: "工作指令不能为空" };
+      const seq = await this.submitIntent({ fromActor: input.fromActor ?? "ceo-telegram", kind: "work-order", text });
+      if (this.state.job !== "running") await this.kickPlanner();
+      return {
+        ok: true,
+        value: {
+          seq,
+          reply: `已把这条工作指令登记为意图 #${seq} 交给 Planner：会派对应岗位实际执行（阶段内的调研/文档深化不需要门禁），产出文档后推送本群。涉及开发、对外、花钱的事项仍会走门禁等你批准。`,
+        },
+      };
+    } catch (err) {
+      return fail(err);
+    }
+  }
+
   /** Planner 把队列里的意图全部处理完（重做/推进落地）后标记完成。 */
   private completeQueuedIntents(): void {
     this.sql`UPDATE intents SET status = ${"done"} WHERE status = ${"queued"}`;
@@ -696,6 +717,11 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
       if (r.ok) return { ok: true, value: { messages: this.messages(), reply: r.value.reply } };
       return { ok: false, status: r.status, error: r.error };
     }
+    if (decision.intent.kind === "work-order" && decision.intent.matchedSlug === this.state.slug) {
+      const r = await this.submitWorkOrder({ text: trimmed, fromActor: "ceo-console" });
+      if (r.ok) return { ok: true, value: { messages: this.messages(), reply: r.value.reply } };
+      return { ok: false, status: r.status, error: r.error };
+    }
     this.addMessage("ceo", trimmed);
     const reply = await this.mainReply(trimmed);
     this.addMessage("main", reply);
@@ -853,6 +879,42 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
             await this.ensureSocialDrafts();
             continue;
           }
+        }
+
+        if (plan.kind === "intent-work") {
+          // 工作指令落地：CEO/岗位对已有项目的具体工作要求（深入调研、补充文档、查数据等）。
+          // 阶段内调研/文档深化不需要门禁，直接派岗产出定制交付文档并推群；
+          // 涉及开发/对外/花钱的要求只写进文档，执行仍走门禁。
+          const intent = this.intents().find((i) => i.seq === plan.intentSeq && i.status === "queued");
+          this.patch({ job: "idle", jobLabel: null, currentWorker: null });
+          if (intent) {
+            const genStage: GenerationStage =
+              this.state.stage === "intake" || this.state.stage === "feasibility" ? this.state.stage : "build";
+            const def: HandoffDef = {
+              key: `work-${intent.seq}`,
+              title: plan.title,
+              role: plan.workerId,
+              stage: genStage,
+              path: `handoffs/work-${intent.seq}.md`,
+              template: "work-order",
+              dependsOn: [],
+              guidance: `这是 CEO 的工作指令（原文：「${intent.text}」）。按指令要求产出这份文档：只做指令要求的事，不启动开发、不执行对外动作、不花钱（那些仍需 CEO 门禁批准）。有外部资料必须标注来源，无法核实的写「待核实」，不得编造。`,
+              research: true,
+              ceoReview: true,
+            };
+            this.log(
+              "planner",
+              "按工作指令派工",
+              `#${intent.seq}［${intent.fromActor}］${intent.text.slice(0, 200)} → ${roleTitle(plan.workerId)}「${plan.title}」`,
+            );
+            await this.produce(def);
+            this.sql`UPDATE intents SET status = ${"done"} WHERE seq = ${intent.seq}`;
+            this.log("planner", "工作指令完成", `#${intent.seq}「${plan.title}」已产出并推送`);
+          } else {
+            this.log("planner", "工作指令已处理过", `#${plan.intentSeq}`);
+          }
+          this.addMessage("main", await this.mainReply(undefined, { ...EMPTY, ...this.state, job: "idle", jobLabel: null }));
+          return;
         }
 
         if (plan.kind === "intent-fix") {
