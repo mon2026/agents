@@ -9,6 +9,72 @@ export interface TelegramKeyboardButton {
   data: string;
 }
 
+/** HTML 转义：parse_mode=HTML 时所有裸文本必须先过这个。 */
+export function escapeTelegramHtml(text: string): string {
+  return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
+/**
+ * 把交接物/回复用的 Markdown 渲染成 Telegram HTML：标题加粗、引用斜体、
+ * 行内代码用 <code>（点按即复制）、链接可点、列表去掉裸露的 #、>、反引号。
+ * 逐行累积到 limit 为止（不切断标签），超出加节选提示。
+ */
+export function markdownToTelegramHtml(md: string, limit = 3600): string {
+  const inline = (s: string): string =>
+    escapeTelegramHtml(s)
+      .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2">$1</a>')
+      .replace(/`([^`]+)`/g, "<code>$1</code>")
+      .replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>");
+  const lines: string[] = [];
+  let length = 0;
+  let truncated = false;
+  for (const raw of md.split("\n")) {
+    const line = raw.trimEnd();
+    if (!line.trim() || /^-{3,}$/.test(line.trim())) continue;
+    let html: string;
+    const heading = line.match(/^(#{1,6})\s+(.*)$/);
+    const quote = line.match(/^>\s?(.*)$/);
+    const todo = line.match(/^\s*[-*]\s+\[( |x|X)\]\s+(.*)$/);
+    const bullet = line.match(/^\s*[-*]\s+(.*)$/);
+    if (heading) html = `<b>${inline(heading[2])}</b>`;
+    else if (quote) html = quote[1].trim() ? `<i>${inline(quote[1])}</i>` : "";
+    else if (todo) html = `${todo[1].toLowerCase() === "x" ? "☑" : "☐"} ${inline(todo[2])}`;
+    else if (bullet) html = `• ${inline(bullet[1])}`;
+    else if (line.startsWith("|")) {
+      const cells = line.split("|").slice(1, -1).map((c) => c.trim());
+      if (cells.every((c) => /^:?-{3,}:?$/.test(c))) continue;
+      html = inline(cells.join(" ｜ "));
+    } else html = inline(line);
+    if (!html) continue;
+    // Telegram 按（实体解析后的）可见字符数计长，这里按去标签长度估算，留足余量。
+    const visible = html.replace(/<[^>]+>/g, "").length;
+    if (length + visible + 1 > limit) {
+      truncated = true;
+      break;
+    }
+    lines.push(html);
+    length += visible + 1;
+  }
+  return (
+    lines.join("\n") +
+    (truncated ? "\n\n…（以上为节选）" : "") +
+    ""
+  ).replace(/（([a-z0-9][a-z0-9-]{0,40})）/g, "（<code>$1</code>）")
+    .replace(/【([a-z0-9][a-z0-9-]{0,40})】/g, "【<code>$1</code>】")
+    .replace(/(^|[^a-z0-9-])@([a-z0-9][a-z0-9-]{0,40})/g, "$1<code>@$2</code>");
+}
+
+/**
+ * 短通知的 HTML 化：转义后把项目 slug 模式（（slug）、【slug】、@slug）包进 <code>，
+ * 点按即复制。用于 Main 回复、门禁确认等不含完整 Markdown 结构的消息。
+ */
+export function telegramNoticeHtml(text: string): string {
+  return escapeTelegramHtml(text)
+    .replace(/（([a-z0-9][a-z0-9-]{0,40})）/g, "（<code>$1</code>）")
+    .replace(/【([a-z0-9][a-z0-9-]{0,40})】/g, "【<code>$1</code>】")
+    .replace(/@([a-z0-9][a-z0-9-]{0,40})/g, "<code>@$1</code>");
+}
+
 export interface TelegramChat {
   id: number;
 }
@@ -72,11 +138,12 @@ async function callTelegram<T>(
   return body.result as T;
 }
 
-/** 给绑定群发消息；buttons 非空时附内联键盘（每行一组批准/拒绝按钮）。 */
+/** 给绑定群发消息；buttons 非空时附内联键盘（每行一组批准/拒绝按钮）。parseMode=HTML 时文本须已转义。 */
 export async function sendTelegramMessage(input: {
   env: ExternalEnv;
   chatId: string;
   text: string;
+  parseMode?: "HTML";
   buttons?: TelegramKeyboardButton[][];
   fetcher?: typeof fetch;
 }): Promise<{ messageId: number }> {
@@ -87,6 +154,7 @@ export async function sendTelegramMessage(input: {
     {
       chat_id: input.chatId,
       text: input.text,
+      ...(input.parseMode ? { parse_mode: input.parseMode } : {}),
       ...(input.buttons?.length
         ? { reply_markup: { inline_keyboard: input.buttons.map((row) => row.map((b) => ({ text: b.text, callback_data: b.data }))) } }
         : {}),

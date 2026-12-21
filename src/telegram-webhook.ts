@@ -4,7 +4,10 @@ import { makeSlug, SLUG_RE } from "./domain/slug";
 import { classifyCeoMessage } from "./harness/intent";
 import {
   answerTelegramCallbackQuery,
+  escapeTelegramHtml,
+  markdownToTelegramHtml,
   sendTelegramMessage,
+  telegramNoticeHtml,
   type TelegramCallbackQuery,
   type TelegramMessage,
   type TelegramUpdate,
@@ -76,7 +79,9 @@ async function handleMessage(message: TelegramMessage, env: Env): Promise<void> 
   const m = /^@([a-z0-9-]+)\s+([\s\S]+)$/.exec(text);
   const hq = await getAgentByName(env.CompanyAgent, "hq");
   const projects = await hq.list();
-  const say = (t: string) => sendTelegramMessage({ env, chatId, text: t.slice(0, 3800) });
+  // HTML 渲染：slug 点按复制、Main 回复里的 Markdown 符号（#、>、反引号）不裸露
+  const say = (t: string) =>
+    sendTelegramMessage({ env, chatId, text: markdownToTelegramHtml(t.slice(0, 3800)), parseMode: "HTML" });
 
   if (m) {
     const slug = m[1];
@@ -258,6 +263,9 @@ async function handleCallback(query: TelegramCallbackQuery, env: Env): Promise<v
   await sendTelegramMessage({
     env,
     chatId,
-    text: `已记录 ${id} ${DECISION_TITLES[id]}：${outcome}（项目 ${slug}，Telegram 一键${action === "reject" ? "拒绝" : "批准"}）。`,
+    parseMode: "HTML",
+    text: `已记录 <b>${id} ${escapeTelegramHtml(DECISION_TITLES[id])}</b>：${escapeTelegramHtml(outcome)}（项目 <code>${slug}</code>，Telegram 一键${
+      action === "reject" ? "拒绝" : "批准"
+    }）。`,
   });
 }

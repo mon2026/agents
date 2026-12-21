@@ -38,6 +38,12 @@ import {
 } from "../domain/types";
 import { replyToCeo, reportToCeo, type CeoReport, type ChatMessage } from "../harness/main";
 import { classifyCeoMessage, extractActionableIntents } from "../harness/intent";
+import {
+  escapeTelegramHtml,
+  markdownToTelegramHtml,
+  sendTelegramMessage,
+  telegramNoticeHtml,
+} from "../external/telegram";
 import { composeMainReply, decidePlanner, decideWorker } from "../harness/llm-decide";
 import {
   describeHarness,
@@ -72,7 +78,6 @@ import {
   type ExternalExecution,
 } from "../external";
 import { generateHandoff } from "../llm";
-import { sendTelegramMessage } from "../external/telegram";
 import {
   SOCIAL_CHANNELS,
   migrateSocialState,
@@ -1749,13 +1754,19 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
     return { ok: true, value: next };
   }
 
-  /** 往 CEO 的 Telegram 群发一条纯文本通知；未配置或未绑定群时静默跳过。 */
+  /** 往 CEO 的 Telegram 群发一条通知（HTML：slug 点按复制、名字加粗）；未配置或未绑定群时静默跳过。 */
   private async notifyTelegramText(text: string): Promise<void> {
     try {
       const hq = await this.hq();
       const chatId = this.env.TELEGRAM_CHAT_ID ?? (await hq.getSetting("telegram_chat_id")) ?? null;
       if (!this.env.TELEGRAM_BOT_TOKEN || !chatId) return;
-      await sendTelegramMessage({ env: this.env, chatId, text: text.slice(0, 3800) });
+      // 先截断再转义，避免切断 HTML 实体
+      await sendTelegramMessage({
+        env: this.env,
+        chatId,
+        text: telegramNoticeHtml(text.slice(0, 3800)),
+        parseMode: "HTML",
+      });
     } catch (err) {
       this.log("system", "Telegram 通知失败", err instanceof Error ? err.message : String(err));
     }
@@ -1777,14 +1788,17 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
       const chatId = this.env.TELEGRAM_CHAT_ID ?? (await hq.getSetting("telegram_chat_id")) ?? null;
       if (!this.env.TELEGRAM_BOT_TOKEN || !chatId) return;
       const lines = pending.map((id) => `• ${id} ${DECISION_TITLES[id]}`);
-      const parts = [`【${this.state.name}】（${this.state.slug}）`];
+      const parts = [
+        `<b>【${escapeTelegramHtml(this.state.name)}】</b>（<code>${this.state.slug}</code>）`,
+      ];
       if (pending.length) parts.push(`等待 CEO 批准：\n${lines.join("\n")}`);
-      if (err) parts.push(`⚠️ 需要处理：${err}`);
+      if (err) parts.push(`⚠️ 需要处理：${escapeTelegramHtml(err)}`);
       parts.push(pending.length ? "点按钮直接批准或拒绝；要改条件就回复本条。" : "回复本条消息告诉我怎么处理。");
       await sendTelegramMessage({
         env: this.env,
         chatId,
         text: parts.join("\n"),
+        parseMode: "HTML",
         buttons: pending.length
           ? pending.map((id) => [
               { text: `批准 ${id}`, data: `approve:${this.state.slug}:${id}` },
@@ -1829,7 +1843,8 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
 
   /**
    * 需 CEO 过目的交接物产出后推送 TG 群：摘要 + Notion 完整文档链接。
-   * Telegram 单条上限 4096 字，摘要截断并给完整链接；推送失败不影响项目推进。
+   * HTML 渲染：标题加粗、slug/行内代码点按复制、链接可点、无裸露 Markdown 符号；
+   * 单条上限 4096 字（按可见字符估算截断），推送失败不影响项目推进。
    */
   private async pushHandoffToTelegram(def: HandoffDef, content: string): Promise<void> {
     try {
@@ -1839,13 +1854,18 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
       const row = this.sql<{ notion_page_id: string | null }>`SELECT notion_page_id FROM handoffs WHERE key = ${def.key}`;
       const pageId = row[0]?.notion_page_id ?? null;
       const link = pageId ? `https://www.notion.so/${pageId.replace(/-/g, "")}` : null;
-      const LIMIT = 2400;
-      const summary = content.length > LIMIT ? `${content.slice(0, LIMIT)}\n\n…（以上为节选）` : content;
-      const footer = link ? `完整文档（Notion）：${link}` : "完整文档见控制台（Notion 未同步）";
+      const header = `<b>【${escapeTelegramHtml(this.state.name)}】</b>（<code>${this.state.slug}</code>）${escapeTelegramHtml(
+        `${roleTitle(def.role)}交出「${def.title}」，请 CEO 过目：`,
+      )}`;
+      const body = markdownToTelegramHtml(content, 3500);
+      const footer = link
+        ? `完整文档（Notion）：<a href="${link}">${escapeTelegramHtml(this.state.name)} · ${escapeTelegramHtml(def.title)}</a>`
+        : "完整文档见控制台（Notion 未同步）";
       await sendTelegramMessage({
         env: this.env,
         chatId,
-        text: `【${this.state.name}】（${this.state.slug}）${roleTitle(def.role)}交出「${def.title}」，请 CEO 过目：\n\n${summary}\n\n${footer}`,
+        text: `${header}\n\n${body}\n\n${footer}`,
+        parseMode: "HTML",
       });
     } catch (err) {
       this.log("system", "Telegram 文档推送失败（不影响项目推进）", err instanceof Error ? err.message : String(err));
