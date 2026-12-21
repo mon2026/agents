@@ -125,11 +125,11 @@ export function stageAfterDecision(stage: Stage, d: DecisionInput): Stage {
   return stage;
 }
 
-/** 角色 agent 生成交接物之前的门禁。build 阶段的交接物必须有 CEO 的 D1「做」。 */
+/** 角色 agent 生成交接物之前的门禁。build 阶段的交接物必须有 CEO 的 D1「做」；operate 阶段（长期监控等）必须已公开上线运营。 */
 export function assertCanGenerate(
   project: Pick<ProjectState, "stage">,
   history: Decision[],
-  handoffStage: "intake" | "feasibility" | "build",
+  handoffStage: "intake" | "feasibility" | "build" | "operate",
 ): void {
   if (project.stage === "stopped") throw new GateError("项目已停止，不再派工", 409);
   if (handoffStage === "build") {
@@ -138,6 +138,12 @@ export function assertCanGenerate(
     }
     if (!["build", "ceo-external", "operate"].includes(project.stage)) {
       throw new GateError(`build 阶段交接物不能在 ${project.stage} 阶段生成`, 409);
+    }
+    return;
+  }
+  if (handoffStage === "operate") {
+    if (project.stage !== "operate") {
+      throw new GateError(`运营期交接物（竞品长期监控等）要等公开上线运营后再做，当前阶段 ${project.stage}`, 409);
     }
     return;
   }

@@ -177,9 +177,13 @@ describe("岗位派工门禁", () => {
     expect(() => assertCanGenerate({ stage: "stopped" }, [d("D1", "做")], "build")).toThrow("已停止");
   });
 
-  it("每个 build 交接物都归属一个岗位，研发只出计划草稿", () => {
+  it("每个 build 交接物都归属一个岗位，研发只出计划草稿；监控类交接物归属运营阶段", () => {
     const roles = new Set(handoffsForStage("build").map((h) => h.role));
-    for (const r of ["product", "engineering", "qa", "ops", "growth", "sales", "monitor", "marketing"]) expect(roles.has(r)).toBe(true);
+    for (const r of ["product", "engineering", "qa", "ops", "growth", "sales", "marketing"]) expect(roles.has(r)).toBe(true);
+    expect(roles.has("monitor")).toBe(false); // 竞品长期监控移到 operate
+    const operateRoles = new Set(handoffsForStage("operate").map((h) => h.role));
+    expect(operateRoles.has("monitor")).toBe(true);
+    expect(handoffsForStage("operate").map((h) => h.key)).toEqual(["watchlist", "baseline", "weekly-report"]);
     const eng = HANDOFFS.find((h) => h.key === "engineering-delivery")!;
     expect(eng.guidance).toContain("不得编造仓库 URL");
   });

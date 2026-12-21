@@ -169,9 +169,9 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
 
   if (action === "regenerate") {
     const stage = str(body.stage);
-    if (!["intake", "feasibility", "build"].includes(stage)) return error(400, "stage 不合法");
+    if (!["intake", "feasibility", "build", "operate"].includes(stage)) return error(400, "stage 不合法");
     const keys = Array.isArray(body.keys) ? body.keys.filter((k): k is string => typeof k === "string") : undefined;
-    return fromResult(await stub.regenerate({ stage: stage as "intake" | "feasibility" | "build", keys }));
+    return fromResult(await stub.regenerate({ stage: stage as "intake" | "feasibility" | "build" | "operate", keys }));
   }
 
   if (action === "actions") {

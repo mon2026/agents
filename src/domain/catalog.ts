@@ -21,7 +21,7 @@ export interface HandoffDef {
   title: string;
   role: RoleId;
   /** 在哪个阶段由谁生成。 */
-  stage: Exclude<Stage, "intake" | "operate" | "stopped" | "ceo-external"> | "intake";
+  stage: Exclude<Stage, "operate" | "stopped" | "ceo-external"> | "operate";
   path: string;
   template: string;
   /** 生成时作为上下文喂给模型的前置交接物。 */
@@ -69,11 +69,11 @@ export const HANDOFFS: HandoffDef[] = [
     key: "watchlist",
     title: "竞品监控名单与节奏",
     role: "monitor",
-    stage: "feasibility",
+    stage: "operate",
     path: "monitoring/watchlist.md",
     template: "watchlist",
     dependsOn: ["competitor-research"],
-    guidance: `名单必须只来自竞品调研里的初始名单。${FACT_RULE}`,
+    guidance: `名单必须只来自竞品调研里的初始名单。产品已上线运营，监控从现在开始。${FACT_RULE}`,
     research: true,
     extractIntents: true,
     ceoReview: true,
@@ -82,11 +82,11 @@ export const HANDOFFS: HandoffDef[] = [
     key: "baseline",
     title: "竞品监控基线",
     role: "monitor",
-    stage: "feasibility",
+    stage: "operate",
     path: "monitoring/baseline.md",
     template: "baseline",
     dependsOn: ["competitor-research", "watchlist"],
-    guidance: `基线只记录监控名单内的对象。${FACT_RULE}`,
+    guidance: `基线只记录监控名单内的对象。产品已上线运营，这是首份基线。${FACT_RULE}`,
     research: true,
     extractIntents: true,
     ceoReview: true,
@@ -98,8 +98,8 @@ export const HANDOFFS: HandoffDef[] = [
     stage: "feasibility",
     path: "handoffs/feasibility.md",
     template: "feasibility",
-    dependsOn: ["idea-card", "competitor-research", "baseline"],
-    guidance: "给出建议做、建议不做或建议先做更小验证之一，并明确写「本建议不是 CEO 决定」。",
+    dependsOn: ["idea-card", "competitor-research"],
+    guidance: "给出建议做、建议不做或建议先做更小验证之一，并明确写「本建议不是 CEO 决定」。竞品长期监控在产品上线运营后另行建立，不作为本备忘录的依据。",
     research: true,
     ceoReview: true,
   },
@@ -233,11 +233,11 @@ export const HANDOFFS: HandoffDef[] = [
     key: "weekly-report",
     title: "竞品周报（首份）",
     role: "monitor",
-    stage: "build",
+    stage: "operate",
     path: "monitoring/weekly/first.md",
     template: "weekly-report",
     dependsOn: ["watchlist", "baseline"],
-    guidance: `${FACT_RULE} 无法联网复查时，本周变化写「未复查：需人工按监控名单核对公开来源」。`,
+    guidance: `${FACT_RULE} 无法联网复查时，本周变化写「未复查：需人工按监控名单核对公开来源」。产品已上线运营，这是首份周报。`,
     extractIntents: true,
   },
   {

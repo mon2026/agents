@@ -135,7 +135,7 @@ const MAX_CHAT = 2000;
 const MAX_MESSAGES = 200;
 const MAX_TRACE = 200;
 
-type GenerationStage = "intake" | "feasibility" | "build";
+type GenerationStage = "intake" | "feasibility" | "build" | "operate";
 
 export interface ProjectSnapshot {
   project: ProjectState;
@@ -1065,7 +1065,11 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
       const next = stageAfterDecision(this.state.stage, input);
       await this.setStage(next, "ceo", `${decision.id} ${decision.outcome}`);
       if (next === "build" && input.id === "D1") await this.kickPlanner();
-      else if (input.id === "D1" && (input.outcome === "改方向" || input.outcome === "只验证先不开发")) {
+      else if (next === "operate") {
+        // 公开上线运营：竞品长期监控（名单/基线/周报）从现在开始建立
+        this.log("main", "进入运营，开始建立竞品长期监控", "监控名单、基线与首份周报将交监控岗产出");
+        await this.kickPlanner();
+      } else if (input.id === "D1" && (input.outcome === "改方向" || input.outcome === "只验证先不开发")) {
         this.log("main", "停下来等后续安排", input.outcome);
       } else {
         const pending = pendingCeoDecisions(
