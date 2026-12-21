@@ -853,7 +853,7 @@ describe("Telegram 群聊与门禁批准", () => {
     callback_query: { id: `cq-${updateId}`, from: { id: fromId }, message: { message_id: updateId, chat: { id: chatId } }, data },
   });
 
-  type SentMessage = { chat_id: number; text: string; reply_markup?: { inline_keyboard: { text: string; callback_data: string }[][] } };
+  type SentMessage = { chat_id: number; text: string; parse_mode?: string; reply_markup?: { inline_keyboard: { text: string; callback_data: string }[][] } };
   const sentMessages = async (slug?: string): Promise<SentMessage[]> => {
     const calls = await outboundCalls();
     return calls
@@ -897,7 +897,8 @@ describe("Telegram 群聊与门禁批准", () => {
     await waitFor("tg-chat", "feasibility");
     expect((await tgUpdate(tgMessage(9003, -100777, 42, "现在进展如何"))).status).toBe(200);
     const replies = (await sentMessages()).filter((m) => m.text.includes("Main："));
-    expect(replies.at(-1)!.text).toContain("【tg-chat】Main：");
+    expect(replies.at(-1)!.text).toContain("【<code>tg-chat</code>】Main：");
+    expect(replies.at(-1)!.parse_mode).toBe("HTML");
     // 等 tg-chat 自己的 D1 待批推送落地，避免它晚到干扰「其他群忽略」的计数
     for (let i = 0; i < 80; i++) {
       if ((await sentMessages("（tg-chat）")).some((m) => m.text.includes("D1"))) break;
@@ -923,7 +924,14 @@ describe("Telegram 群聊与门禁批准", () => {
     }
     expect(docs.length).toBe(6);
     expect(docs[0].text).toContain("产品经理交出「想法卡」");
-    expect(docs[0].text).toContain("完整文档（Notion）：https://www.notion.so/");
+    // HTML 渲染：parse_mode、slug 与行内代码点按复制、无裸露 Markdown 符号、Notion 链接可点
+    expect(docs[0]).toMatchObject({ parse_mode: "HTML" });
+    expect(docs[0].text).toContain(`（<code>${slug}</code>）`);
+    expect(docs[0].text).toContain("slug：<code>");
+    expect(docs[0].text).not.toMatch(/^#/m);
+    expect(docs[0].text).not.toMatch(/^>/m);
+    expect(docs[0].text).not.toContain("`");
+    expect(docs[0].text).toContain('完整文档（Notion）：<a href="https://www.notion.so/');
     expect(docs.some((m) => m.text.includes("市场与竞品调研"))).toBe(true);
     expect(docs.some((m) => m.text.includes("第一期需求与验收"))).toBe(true);
     // 两批待批各推一条：feasibility 的 D1，测试通过后的 D2/D3/D4/D6
@@ -935,6 +943,8 @@ describe("Telegram 群聊与门禁批准", () => {
     }
     expect(pushes.length).toBe(2);
     expect(pushes[0].text).toContain("D1 是否进入可行性之后的开发");
+    expect(pushes[0]).toMatchObject({ parse_mode: "HTML" });
+    expect(pushes[0].text).toContain(`（<code>${slug}</code>）`);
     expect(pushes[0].reply_markup!.inline_keyboard[0].map((b) => b.callback_data)).toEqual([
       `approve:${slug}:D1`,
       `reject:${slug}:D1`,
@@ -1109,7 +1119,7 @@ describe("Telegram 群聊与门禁批准", () => {
     expect((await tgUpdate(tgMessage(9201, -100333, 99, "/bind"))).status).toBe(200);
     expect((await sentTo(-100333)).at(-1)!.text).toContain("只有绑定的 CEO 能换绑");
     expect((await tgUpdate(tgMessage(9202, -100777, 42, "@tg-chat 在吗"))).status).toBe(200);
-    expect((await sentTo(-100777)).filter((m) => m.text.includes("Main：")).at(-1)!.text).toContain("【tg-chat】Main：");
+    expect((await sentTo(-100777)).filter((m) => m.text.includes("Main：")).at(-1)!.text).toContain("【<code>tg-chat</code>】Main：");
 
     // 非 CEO 在绑定群 /bind → 拒绝，CEO 用户不被覆盖
     expect((await tgUpdate(tgMessage(9203, -100777, 88, "/bind"))).status).toBe(200);
@@ -1127,7 +1137,7 @@ describe("Telegram 群聊与门禁批准", () => {
 
     // 新群消息 → Main 回复到新群
     expect((await tgUpdate(tgMessage(9206, -100333, 42, "@tg-chat 现在进展如何"))).status).toBe(200);
-    expect((await sentTo(-100333)).filter((m) => m.text.includes("Main：")).at(-1)!.text).toContain("【tg-chat】Main：");
+    expect((await sentTo(-100333)).filter((m) => m.text.includes("Main：")).at(-1)!.text).toContain("【<code>tg-chat</code>】Main：");
 
     // 新待批事项推送到新群
     await submit("tg-rebind", "换绑后的推送");
@@ -1145,7 +1155,7 @@ describe("Telegram 群聊与门禁批准", () => {
     expect((await tgUpdate(tgMessage(9207, -100222, 42, "/start"))).status).toBe(200);
     expect((await sentTo(-100222)).at(-1)!.text).toContain("/bind");
     expect((await tgUpdate(tgMessage(9208, -100333, 42, "@tg-rebind 收到"))).status).toBe(200);
-    expect((await sentTo(-100333)).filter((m) => m.text.includes("Main：")).at(-1)!.text).toContain("【tg-rebind】Main：");
+    expect((await sentTo(-100333)).filter((m) => m.text.includes("Main：")).at(-1)!.text).toContain("【<code>tg-rebind</code>】Main：");
   });
 });
 
@@ -1241,7 +1251,7 @@ describe("Telegram 意图路由：登记与续接项目", () => {
       await new Promise((r) => setTimeout(r, 100));
     }
     expect(reply).toBeTruthy();
-    expect(reply!.text).toMatch(/【[a-z0-9-]+】Main：/);
+    expect(reply!.text).toMatch(/【(<code>)?[a-z0-9-]+(<\/code>)?】Main：/);
   });
 
   it("方向澄清写进项目记录并按新方向重做已有文档", async () => {
