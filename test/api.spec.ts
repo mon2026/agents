@@ -57,6 +57,8 @@ describe("鉴权", () => {
     expect(js).toContain("oneClick: true");
     expect(js).toContain("confirm(`确认批准");
     expect(js).toContain("批准");
+    // 控制台文档渲染支持 Markdown 链接（新窗口打开）
+    expect(js).toContain("target=\"_blank\"");
     expect(html).toContain("社媒发帖渠道");
     expect(js).toContain("D6 是否在推特发帖");
   });
@@ -647,6 +649,8 @@ describe("生产问题回炉", () => {
     expect(recorded.status).toBe(200);
     expect(recorded.body.status).toBe("coding");
     expect(recorded.body.productionFixRounds).toBe(1);
+    // 新一轮 Cursor 运行开始：上一轮的「研发说明」已清除，看板不再显示旧运行结论
+    expect(recorded.body.summary).toBeNull();
     const after = await snapshot(slug);
     expect(after.project.testVerdict).toBe("不通过");
     expect(after.audit.some((a) => a.event === "登记生产问题")).toBe(true);
@@ -930,7 +934,7 @@ describe("Telegram 群聊与门禁批准", () => {
     expect(docs[0].text).not.toMatch(/^#/m);
     expect(docs[0].text).not.toMatch(/^>/m);
     expect(docs[0].text).not.toContain("`");
-    expect(docs[0].text).toContain('完整文档（Notion）：<a href="https://www.notion.so/');
+    expect(docs[0].text).toContain('完整文档（Notion，需登录你的工作区打开）：<a href="https://www.notion.so/');
     expect(docs.some((m) => m.text.includes("市场与竞品调研"))).toBe(true);
     expect(docs.some((m) => m.text.includes("第一期需求与验收"))).toBe(true);
     // 两批待批各推一条：feasibility 的 D1，测试通过后的 D2/D3/D4/D6
@@ -1015,8 +1019,45 @@ describe("Telegram 群聊与门禁批准", () => {
       recordedBy: "ceo-telegram",
     });
     expect(s.executions.public_deploy.status).toBe("idle");
+    // 决定记录文档的「记录人」按来源显示
+    expect(s.workspace["decisions/ceo-decisions.md"]).toContain("记录人：CEO（Telegram 按钮）");
     const answers = (await outboundCalls()).filter((c) => c.url.endsWith("/answerCallbackQuery"));
     expect(answers.at(-1)!.body).toMatchObject({ text: "已拒绝 D2" });
+  });
+
+  it("@机器人名不当项目 slug：去掉提及按普通消息处理", async () => {
+    expect((await tgUpdate(tgMessage(9410, -100777, 42, "@company_bot 现在进展如何"))).status).toBe(200);
+    let last: SentMessage | undefined;
+    for (let i = 0; i < 80; i++) {
+      const msgs = await sentMessages();
+      last = msgs.at(-1);
+      if (last?.text.includes("Main：")) break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    expect(last).toBeTruthy();
+    expect(last!.text).toContain("Main：");
+    expect(last!.text).not.toContain("没有项目");
+  });
+
+  it("清理历史排队意图：continue/follow-up 标记完成，不触发执行不推送", async () => {
+    const slug = "tg-stale-intents";
+    await submit(slug);
+    await waitFor(slug, "feasibility");
+    await call(`/projects/${slug}/intents`, { body: { kind: "follow-up", text: "跟进核实竞品X的定价" } });
+    await call(`/projects/${slug}/intents`, { body: { kind: "continue", text: "开始推进" } });
+    let s = await snapshot(slug);
+    expect(s.intents.filter((i) => i.status === "queued").length).toBeGreaterThanOrEqual(2);
+    const pushesBefore = (await sentMessages(slug)).length;
+    const r = await call(`/projects/${slug}/intents-cleanup`, { body: {} });
+    expect(r.status).toBe(200);
+    expect(r.body.cleared).toBeGreaterThanOrEqual(2);
+    s = await snapshot(slug);
+    expect(s.intents.filter((i) => i.status === "queued")).toHaveLength(0);
+    expect(s.audit.some((a) => a.event === "清理历史遗留的排队意图")).toBe(true);
+    // 不推送、不触发执行：阶段与门禁不变
+    expect((await sentMessages(slug)).length).toBe(pushesBefore);
+    expect(s.project.stage).toBe("feasibility");
+    expect(s.pending).toContain("D1");
   });
 
   it("失败升级 CEO 时待批推送带上错误信息，同一个错误不重复推", async () => {
@@ -1160,7 +1201,17 @@ describe("Telegram 群聊与门禁批准", () => {
     expect(docs.length).toBe(1);
     expect(docs[0].parse_mode).toBe("HTML");
     expect(docs[0].text).toContain(`（<code>${slug}</code>）`);
-    expect(docs[0].text).toContain('完整文档（Notion）：<a href="https://www.notion.so/');
+    expect(docs[0].text).toContain('完整文档（Notion，需登录你的工作区打开）：<a href="https://www.notion.so/');
+    // 送达证明：审计记录 Telegram 返回的 message_id
+    expect(s.audit.some((a) => a.event === "Telegram 文档已推送" && (a.detail ?? "").includes("message_id="))).toBe(true);
+    // 意图完成后继续规划，看板「当前进展」刷新（最新决策不再是 intent-work 的「待处理」文案）
+    let refreshed = s;
+    for (let i = 0; i < 80; i++) {
+      refreshed = await snapshot(slug);
+      if (refreshed.plannerHistory.at(-1)?.planKind !== "intent-work") break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    expect(refreshed.plannerHistory.at(-1)!.planKind).not.toBe("intent-work");
     // 门禁不受影响：D1 仍待批，回复不拿「对话不能代替门禁」怼工作指令
     expect(s.pending).toContain("D1");
     expect(acked.at(-1)!.text).not.toContain("对话不能代替门禁");

@@ -207,6 +207,11 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
     return fromResult(await stub.telegramCatchup({ force: body.force === true }));
   }
 
+  if (action === "intents-cleanup") {
+    // 清理历史遗留的排队意图（仅标记完成，不触发执行、不推送）
+    return fromResult(await stub.clearStaleIntents());
+  }
+
   if (action === "messages") {
     const text = str(body.text);
     if (text.length > MAX_NOTE) return error(400, `消息最多 ${MAX_NOTE} 字`);

@@ -21,6 +21,8 @@ export interface PlannerInput {
   socialChannels?: Record<string, { enabled: boolean; draftReady: boolean }> | null;
   /** Planner 意图队列里待处理的意图（方向调整、跟进任务等），由 Planner 统一规划落地。 */
   intents?: AgentIntent[] | null;
+  /** 项目 slug：从工作指令原文里剥离，避免残留在文档标题里。 */
+  slug?: string | null;
 }
 
 export type Plan =
@@ -91,7 +93,7 @@ function depsReady(def: HandoffDef, present: ReadonlySet<string>): boolean {
 }
 
 /** 从工作指令原文定岗位与文档标题：调研/数据类给竞品调研，技术/方案类给研发，其余给产品经理。 */
-export function workOrderTarget(text: string): { workerId: string; title: string } {
+export function workOrderTarget(text: string, projectSlug?: string | null): { workerId: string; title: string } {
   const workerId = /(技术|架构|实现|接口|性能|部署)/.test(text)
     ? "engineering"
     : /(竞品|市场|对手|行业|数据|价格|定价)/.test(text)
@@ -100,9 +102,10 @@ export function workOrderTarget(text: string): { workerId: string; title: string
         ? "research"
         : "product";
   const cleaned = text
-    // 项目 slug（小写连字符 id）与请求措辞去掉，留下指令的核心交付物做标题
+    // 项目 slug（连字符 id 与本项目名）与请求措辞去掉，留下指令的核心交付物做标题
     .replace(/[a-z][a-z0-9]*(?:-[a-z0-9]+)+/gi, "")
-    .replace(/((再去|再|请|帮我|麻烦|详细|深入|仔细|一下?)+)?(调研|研究|分析|评估|调查|查|核实|补充|深化|细化|写|出|整理|对比)一下?/g, "")
+    .replace(projectSlug ? new RegExp(`(^|[^a-z0-9])${projectSlug}([^a-z0-9]|$)`, "gi") : /^\b$/, "")
+    .replace(/((再去|再|请|帮我|麻烦|详细|深入|仔细)+(?:一下)?)?(调研|研究|分析|评估|调查|查|核实|补充|深化|细化|写|出|整理|对比)(?:一下)?/g, "")
     .replace(/(的|了|去)/g, "")
     .replace(/\s+/g, "")
     .slice(0, 24);
@@ -176,7 +179,7 @@ export function planNext(input: PlannerInput): Plan {
   // 要求会写进文档但不在这一步执行（那些仍走门禁）。
   const workIntent = (input.intents ?? []).find((i) => i.status === "queued" && i.kind === "work-order");
   if (workIntent) {
-    const { workerId, title } = workOrderTarget(workIntent.text);
+    const { workerId, title } = workOrderTarget(workIntent.text, input.slug);
     return {
       kind: "intent-work",
       intentSeq: workIntent.seq,
@@ -255,13 +258,13 @@ export function planNext(input: PlannerInput): Plan {
       return {
         kind: "track",
         workerId: workerForExternal(failedExternal.kind),
-        activity: `${action}失败，准备自动修正后重试（已重试 ${retries}/${MAX_EXTERNAL_RETRIES}）。原因：${reason}`,
+        activity: `${action}失败，准备自动修正后重试（已重试 ${Math.min(retries, MAX_EXTERNAL_RETRIES)}/${MAX_EXTERNAL_RETRIES}）。原因：${reason}`,
       };
     }
     return {
       kind: "wait-ceo",
       pending: pending.length ? pending : ["D5"],
-      report: `${action}失败，需要 CEO 处理。原因：${reason}。已重试 ${retries}/${MAX_EXTERNAL_RETRIES}。${ceoHelpForExternal(reason)}`,
+      report: `${action}失败，需要 CEO 处理。原因：${reason}。已重试 ${Math.min(retries, MAX_EXTERNAL_RETRIES)}/${MAX_EXTERNAL_RETRIES}。${ceoHelpForExternal(reason)}`,
     };
   }
 
@@ -460,7 +463,7 @@ function executionProgress(input: PlannerInput): string {
   if (!executions.length) return "对外动作：尚无执行记录";
   return `对外动作：${executions
     .map((item) => {
-      const fail = item!.status === "failed" ? `，失败原因 ${item!.lastError || item!.message}，已重试 ${item!.retries ?? 0} 次` : "";
+      const fail = item!.status === "failed" ? `，失败原因 ${item!.lastError || item!.message}，已重试 ${Math.min(item!.retries ?? 0, MAX_EXTERNAL_RETRIES)} 次` : "";
       return `${item!.action || item!.kind} ${item!.status}${fail}`;
     })
     .join("；")}`;
@@ -525,14 +528,14 @@ function whyOf(plan: Plan, input: PlannerInput): string {
     }
     const failed = failedApprovedExternal(input);
     if (failed) {
-      return `${failed.action || failed.kind}失败：${failed.lastError || failed.message}。已重试 ${failed.retries ?? 0}/${MAX_EXTERNAL_RETRIES} 次，无法自动解决，所以停下来等 CEO。`;
+      return `${failed.action || failed.kind}失败：${failed.lastError || failed.message}。已重试 ${Math.min(failed.retries ?? 0, MAX_EXTERNAL_RETRIES)}/${MAX_EXTERNAL_RETRIES} 次，无法自动解决，所以停下来等 CEO。`;
     }
     return `本阶段该做的交接物已齐。门禁要求 CEO 决定 ${plan.pending.join("、")}，Main 必须停下，Planner 不能自行开工。`;
   }
   if (plan.kind === "track") {
     const failed = failedApprovedExternal(input);
     if (failed && (failed.retries ?? 0) < MAX_EXTERNAL_RETRIES) {
-      return `${failed.action || failed.kind}失败：${failed.lastError || failed.message}。已重试 ${failed.retries ?? 0}/${MAX_EXTERNAL_RETRIES} 次，问题可以自动修正，所以安排重试。`;
+      return `${failed.action || failed.kind}失败：${failed.lastError || failed.message}。已重试 ${Math.min(failed.retries ?? 0, MAX_EXTERNAL_RETRIES)}/${MAX_EXTERNAL_RETRIES} 次，问题可以自动修正，所以安排重试。`;
     }
     return `当前没有新的交接物可派。${workerById(plan.workerId)?.title ?? plan.workerId} 的工作还在进行或等待同步：${plan.activity}。`;
   }

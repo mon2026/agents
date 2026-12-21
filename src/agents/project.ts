@@ -103,6 +103,15 @@ function workerRoleForAction(kind: ExternalActionKind): RoleId {
   return "marketing";
 }
 
+/** 对外动作对应哪个 CEO 门禁决定（用于执行前决策的上下文事实）。 */
+function decisionForAction(kind: ExternalActionKind): string {
+  if (kind === "public_deploy") return "D2（公开上线）";
+  if (kind === "ad_spend") return "D3（花钱投放）";
+  if (kind === "external_quote") return "D4（对外报价收款）";
+  const channel = SOCIAL_CHANNELS.find((c) => c.actionKind === kind);
+  return channel ? `${channel.decisionId}（${channel.name}发帖）` : "";
+}
+
 type HandoffRow = {
   key: string;
   role: string;
@@ -356,6 +365,28 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
     }
   }
 
+  /**
+   * 清理历史遗留的排队意图（旧版本误识别的 continue、记录性质的 follow-up 等）：
+   * 只标记完成，不触发任何执行，也不推送。work-order/fix/direction 不在清理范围
+   * （它们有真实执行语义，交给 Planner 正常处理）。
+   */
+  async clearStaleIntents(): Promise<Result<{ cleared: number }>> {
+    try {
+      if (!this.state.slug) return { ok: false, status: 404, error: "项目不存在" };
+      const stale = this.sql<{ seq: number }>`SELECT seq FROM intents WHERE status = ${"queued"} AND kind IN (${"continue"}, ${"follow-up"})`;
+      if (!stale.length) return { ok: true, value: { cleared: 0 } };
+      this.sql`UPDATE intents SET status = ${"done"} WHERE status = ${"queued"} AND kind IN (${"continue"}, ${"follow-up"})`;
+      this.log(
+        "planner",
+        "清理历史遗留的排队意图",
+        stale.map((i) => `#${i.seq}`).join("、") + "（continue/follow-up 仅记录，不触发执行）",
+      );
+      return { ok: true, value: { cleared: stale.length } };
+    } catch (err) {
+      return fail(err);
+    }
+  }
+
   /** Planner 把队列里的意图全部处理完（重做/推进落地）后标记完成。 */
   private completeQueuedIntents(): void {
     this.sql`UPDATE intents SET status = ${"done"} WHERE status = ${"queued"}`;
@@ -372,6 +403,7 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
       intents: this.intents().filter((i) => i.status === "queued"),
       executions: this.executions(),
       socialChannels: this.socialChannelStates(),
+      slug: this.state.slug,
     };
   }
 
@@ -914,6 +946,11 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
             this.log("planner", "工作指令已处理过", `#${plan.intentSeq}`);
           }
           this.addMessage("main", await this.mainReply(undefined, { ...EMPTY, ...this.state, job: "idle", jobLabel: null }));
+          // 继续规划下一步（还有排队的工作指令就接着做；否则记录最新决策，刷新看板「当前进展」）
+          if (budget > 1) {
+            await this.queue("runHarness", { forceKeys: null, budget: budget - 1 });
+            return;
+          }
           return;
         }
 
@@ -931,6 +968,11 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
             this.log("planner", "修复意图已处理过", `#${plan.intentSeq}`);
           }
           this.addMessage("main", await this.mainReply(undefined, { ...EMPTY, ...this.state, job: "idle", jobLabel: null }));
+          // 继续规划下一步，记录最新决策（如「研发修复中」），刷新看板「当前进展」
+          if (budget > 1) {
+            await this.queue("runHarness", { forceKeys: null, budget: budget - 1 });
+            return;
+          }
           return;
         }
 
@@ -1194,11 +1236,15 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
       return { ok: false, status: 403, error: check.reason };
     }
     const role = workerRoleForAction(input.kind);
+    // 执行前决策的上下文带上门禁事实（哪个决定已批准、测试结论），避免模型留痕与事实矛盾
+    const gate = decisionForAction(input.kind);
     const workerDecision = await decideWorker(
       this.env,
       workerById(role),
       title,
-      `门禁已由代码判定允许。CEO 原文：${input.note ?? ""}。模型不能改变这个判定。`,
+      `门禁已由代码判定允许${gate ? `（CEO 已批准 ${gate}）` : ""}${
+        input.kind === "public_deploy" ? `，测试结论：${this.state.testVerdict}` : ""
+      }。CEO 原文：${input.note ?? ""}。模型不能改变这个判定，也不要质疑门禁判定。`,
     );
     this.log(role, "执行前决策", `${workerDecision.source}｜${workerDecision.decision.slice(0, 300)}`);
     const execution = await this.executeExternal(input.kind, input);
@@ -1217,11 +1263,15 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
       return;
     }
     const role = workerRoleForAction(payload.kind);
+    // 执行前决策的上下文带上门禁事实（哪个决定已批准、测试结论），避免模型留痕与事实矛盾
+    const gate = decisionForAction(payload.kind);
     const workerDecision = await decideWorker(
       this.env,
       workerById(role),
       externalActionTitle(payload.kind),
-      `门禁已由代码判定允许。CEO 原文：${payload.note ?? ""}。模型不能改变这个判定。`,
+      `门禁已由代码判定允许${gate ? `（CEO 已批准 ${gate}）` : ""}${
+        payload.kind === "public_deploy" ? `，测试结论：${this.state.testVerdict}` : ""
+      }。CEO 原文：${payload.note ?? ""}。模型不能改变这个判定，也不要质疑门禁判定。`,
     );
     this.log(role, "执行前决策", `${workerDecision.source}｜${workerDecision.decision.slice(0, 300)}`);
     const execution = await this.executeExternal(payload.kind, payload);
@@ -1733,6 +1783,8 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
         reason: `${label}，第 ${rounds + 1} 次退回修复`,
         cursorRunId: run.id,
         runStatus: run.status,
+        // 新一轮运行开始：清掉上一轮的「研发说明」，避免看板显示旧运行的结论
+        summary: null,
         fixRounds: kind === "production" ? eng.fixRounds : eng.fixRounds + 1,
         productionFixRounds: kind === "production" ? rounds + 1 : eng.productionFixRounds ?? 0,
         polls: 0,
@@ -1827,12 +1879,13 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
       const chatId = this.env.TELEGRAM_CHAT_ID ?? (await hq.getSetting("telegram_chat_id")) ?? null;
       if (!this.env.TELEGRAM_BOT_TOKEN || !chatId) return;
       // 先截断再转义，避免切断 HTML 实体
-      await sendTelegramMessage({
+      const sent = await sendTelegramMessage({
         env: this.env,
         chatId,
         text: telegramNoticeHtml(text.slice(0, 3800)),
         parseMode: "HTML",
       });
+      this.log("system", "Telegram 通知已推送", `message_id=${sent.messageId}`);
     } catch (err) {
       this.log("system", "Telegram 通知失败", err instanceof Error ? err.message : String(err));
     }
@@ -1860,7 +1913,7 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
       if (pending.length) parts.push(`等待 CEO 批准：\n${lines.join("\n")}`);
       if (err) parts.push(`⚠️ 需要处理：${escapeTelegramHtml(err)}`);
       parts.push(pending.length ? "点按钮直接批准或拒绝；要改条件就回复本条。" : "回复本条消息告诉我怎么处理。");
-      await sendTelegramMessage({
+      const sent = await sendTelegramMessage({
         env: this.env,
         chatId,
         text: parts.join("\n"),
@@ -1872,6 +1925,8 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
             ])
           : undefined,
       });
+      // 送达证明：把 Telegram 返回的 message_id 记进审计，可回溯核对
+      this.log("system", "Telegram 待批已推送", `message_id=${sent.messageId}（${pending.join("、") || "失败升级"}）`);
       this.patch({ telegramPendingKey: key });
     } catch (err) {
       this.log("system", "Telegram 待批推送失败", err instanceof Error ? err.message : String(err));
@@ -1925,14 +1980,16 @@ export class ProjectAgent extends Agent<Env, ProjectState> {
       )}`;
       const body = markdownToTelegramHtml(content, 3500);
       const footer = link
-        ? `完整文档（Notion）：<a href="${link}">${escapeTelegramHtml(this.state.name)} · ${escapeTelegramHtml(def.title)}</a>`
+        ? `完整文档（Notion，需登录你的工作区打开）：<a href="${link}">${escapeTelegramHtml(this.state.name)} · ${escapeTelegramHtml(def.title)}</a>`
         : "完整文档见控制台（Notion 未同步）";
-      await sendTelegramMessage({
+      const sent = await sendTelegramMessage({
         env: this.env,
         chatId,
         text: `${header}\n\n${body}\n\n${footer}`,
         parseMode: "HTML",
       });
+      // 送达证明：把 Telegram 返回的 message_id 记进审计，可回溯核对
+      this.log("system", "Telegram 文档已推送", `message_id=${sent.messageId}（${def.title}）`);
     } catch (err) {
       this.log("system", "Telegram 文档推送失败（不影响项目推进）", err instanceof Error ? err.message : String(err));
     }

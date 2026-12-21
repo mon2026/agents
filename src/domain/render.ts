@@ -150,6 +150,13 @@ ${rows}
 `;
 }
 
+/** 决定记录的「记录人」按来源显示：Telegram 按钮/控制台表单分别标注。 */
+function decisionRecorder(recordedBy?: string): string {
+  if (recordedBy === "ceo-telegram") return "CEO（Telegram 按钮）";
+  if (recordedBy === "ceo-console") return "CEO 控制台";
+  return recordedBy ?? "CEO 控制台";
+}
+
 export function renderDecisions(p: ProjectState, history: Decision[]): string {
   const latest = latestDecisions(history);
   const section = (id: DecisionId) => {
@@ -162,7 +169,7 @@ export function renderDecisions(p: ProjectState, history: Decision[]): string {
     ];
     if (id === "D3") lines.push(`- 批准预算上限：${d?.outcome === "批准" ? d.limit : "无"}`);
     if (id === "D4") lines.push(`- 批准的价格或折扣边界：${d?.outcome === "批准" ? d.limit : "无"}`);
-    lines.push(`- CEO 原文：${d ? d.note : "无"}`, `- 记录人：${d ? "CEO 控制台" : "无"}`);
+    lines.push(`- CEO 原文：${d ? d.note : "无"}`, `- 记录人：${d ? decisionRecorder(d.recordedBy) : "无"}`);
     return lines.join("\n");
   };
   const historyLines = history.length
