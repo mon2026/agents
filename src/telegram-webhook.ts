@@ -139,6 +139,12 @@ async function handleMessage(message: TelegramMessage, env: Env): Promise<void> 
     await say(`【调整方向 ${slug}】没能更新：${r.error}`);
     return;
   }
+  if (decision.intent.kind === "work-order") {
+    const slug = decision.intent.matchedSlug;
+    const r = await (await getAgentByName(env.ProjectAgent, slug)).submitWorkOrder({ text: body });
+    await say(r.ok ? `【工作指令 ${slug}】${r.value.reply}` : `【工作指令 ${slug}】没能登记：${r.error}`);
+    return;
+  }
 
   const name = (decision.intent.topic || body).slice(0, 80);
   const idea = body.slice(0, 4000);

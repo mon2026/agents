@@ -363,6 +363,33 @@ describe("LLM 决策回退与门禁", () => {
     expect(reply.text).toContain("项目还在可行性阶段");
     expect(reply.text).not.toContain("收到：「现在怎么样了」");
     expect(reply.text).toContain("D1");
+    // 普通消息（进展询问）不说「对话不能代替门禁」，只补待批清单
+    expect(reply.text).not.toContain("对话不能代替门禁");
+    expect(reply.text).toContain("可在 Telegram 群点按钮");
+  });
+
+  it("CEO 想用聊天拍板时，模型回复由代码补上「对话不能代替门禁」", async () => {
+    const reply = await composeMainReply(
+      {
+        LLM_MODE: "workers-ai",
+        AI: fakeAi(() => ({ response: "好的，我看你同意了，这就安排。" })),
+      },
+      project,
+      input({ stage: "feasibility", present: feasibility }),
+      "批准 D1，开始做吧",
+      [{ from: "ceo", text: "批准 D1，开始做吧" }],
+      {
+        requirements: "需求",
+        goals: "目标",
+        progress: "进展",
+        nextWorkerId: null,
+        nextWorkerTitle: null,
+        nextAction: "等 CEO",
+        why: "等 D1",
+        planKind: "wait-ceo",
+        source: "workers-ai",
+      },
+    );
     expect(reply.text).toContain("对话不能代替门禁");
   });
 

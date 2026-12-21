@@ -214,7 +214,7 @@ describe("Planner 决策过程可展示", () => {
 });
 
 describe("Main 对话回复", () => {
-  it("回复里包含进展、待批准事项和下一步，并声明对话不能代替门禁", () => {
+  it("回复里包含进展、待批准事项和下一步；门禁话术只在 CEO 想用聊天拍板时出现", () => {
     const project = {
       slug: "x",
       name: "示例",
@@ -229,14 +229,22 @@ describe("Main 对话回复", () => {
       testVerdict: "未测试" as const,
       notionPageId: null,
     };
-    const text = replyToCeo(project, input({ stage: "feasibility", present: feasibility }), "现在怎么样了");
-    expect(text).toContain("收到：「现在怎么样了」");
-    expect(text).toContain("进展：");
-    expect(text).toContain("待你批准");
-    expect(text).toContain("D1");
-    expect(text).toContain("下一步：");
-    expect(text).toContain("对话不能代替门禁");
-    expect(text).toContain("研发：");
+    const base = input({ stage: "feasibility", present: feasibility });
+    const plain = replyToCeo(project, base, "现在怎么样了");
+    expect(plain).toContain("收到：「现在怎么样了」");
+    expect(plain).toContain("进展：");
+    expect(plain).toContain("待你批准");
+    expect(plain).toContain("D1");
+    expect(plain).toContain("下一步：");
+    expect(plain).toContain("研发：");
+    // 普通消息（进展询问/工作指令）不说「对话不能代替门禁」，只告知哪里可以批
+    expect(plain).not.toContain("对话不能代替门禁");
+    expect(plain).toContain("可在 Telegram 群点按钮");
+    const order = replyToCeo(project, base, "再去详细调研一下技术方案");
+    expect(order).not.toContain("对话不能代替门禁");
+    // CEO 想用聊天直接批准时，明确对话不能代替门禁
+    const approve = replyToCeo(project, base, "批准 D1，开始做吧");
+    expect(approve).toContain("对话不能代替门禁");
   });
 
   it("研发失败时回复写出取消原因、重试和 PR，而不是只复述门禁", () => {
@@ -311,8 +319,39 @@ describe("Main 对话回复", () => {
   });
 });
 
-describe("跨角色意图流：修复意图交 Planner 规划", () => {
-  const present = new Set(HANDOFFS.map((h) => h.key));
+describe("工作指令：CEO 的具体工作要求直接派岗执行", () => {
+  const present = new Set(["idea-card", "competitor-research", "feasibility"]);
+  const base = { stage: "feasibility" as const, present };
+  const order = (text: string, seq = 1) => ({ seq, at: "", fromActor: "ceo-telegram", kind: "work-order" as const, text, status: "queued" as const });
+
+  it("排队的工作指令 → intent-work 派岗，阶段内调研不需要门禁", () => {
+    const plan = planNext(input({ ...base, intents: [order("再去详细调研 alert 的详细技术方案")] }));
+    expect(plan.kind).toBe("intent-work");
+    if (plan.kind === "intent-work") {
+      expect(plan.intentSeq).toBe(1);
+      expect(plan.workerId).toBe("engineering"); // 技术/方案类给研发
+      expect(plan.title).toContain("技术方案");
+    }
+  });
+
+  it("按指令内容选岗：竞品/数据类给调研，其余给产品经理", () => {
+    const research = planNext(input({ ...base, intents: [order("补充 alert 的竞品定价数据", 2)] }));
+    expect(research.kind).toBe("intent-work");
+    if (research.kind === "intent-work") expect(research.workerId).toBe("research");
+    const product = planNext(input({ ...base, intents: [order("给 alert 写一份用户访谈提纲", 3)] }));
+    expect(product.kind).toBe("intent-work");
+    if (product.kind === "intent-work") expect(product.workerId).toBe("product");
+  });
+
+  it("已完成的指令不再触发；follow-up/fix 意图不触发 intent-work", () => {
+    const done = { ...order("再去详细调研 alert 的详细技术方案"), status: "done" as const };
+    expect(planNext(input({ ...base, intents: [done] })).kind).not.toBe("intent-work");
+    const followUp = { ...order("跟进核实竞品动向"), kind: "follow-up" as const };
+    expect(planNext(input({ ...base, intents: [followUp] })).kind).not.toBe("intent-work");
+  });
+});
+
+describe("跨角色意图流：修复意图交 Planner 规划", () => {  const present = new Set(HANDOFFS.map((h) => h.key));
   const deployed = {
     stage: "operate" as const,
     present,

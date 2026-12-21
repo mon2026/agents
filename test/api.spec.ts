@@ -1120,6 +1120,52 @@ describe("Telegram 群聊与门禁批准", () => {
     expect(docs.every((m) => m.parse_mode === "HTML")).toBe(true);
   });
 
+  it("CEO 在群里下工作指令：真实派岗产出文档并推群，意图标 done", async () => {
+    const slug = "tg-work-order";
+    await submit(slug);
+    await waitFor(slug, "feasibility");
+    // CEO 原话（点名项目 + 具体交付要求）→ 工作指令进 Planner 队列并触发规划
+    expect(
+      (await tgUpdate(tgMessage(9401, -100777, 42, `再去详细调研 ${slug} 的详细技术方案`))).status,
+    ).toBe(200);
+    let acked: SentMessage[] = [];
+    for (let i = 0; i < 80; i++) {
+      acked = (await sentMessages(slug)).filter((m) => m.text.includes("【工作指令"));
+      if (acked.length) break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    expect(acked.at(-1)!.text).toContain("已把这条工作指令登记为意图");
+    // Planner 派岗（技术方案 → 研发），产出定制文档（work-1）并推群
+    let s = await snapshot(slug);
+    for (let i = 0; i < 80; i++) {
+      s = await snapshot(slug);
+      if (s.handoffs.some((h) => h.key === "work-1")) break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    const work = s.handoffs.find((h) => h.key === "work-1");
+    expect(work).toBeTruthy();
+    expect(work!.role).toBe("engineering");
+    expect(work!.content).toContain("详细技术方案");
+    expect(s.intents.filter((i) => i.kind === "work-order")).toHaveLength(1);
+    expect(s.intents.find((i) => i.kind === "work-order")!.status).toBe("done");
+    expect(s.audit.some((a) => a.event === "按工作指令派工")).toBe(true);
+    expect(s.audit.some((a) => a.event === "工作指令完成")).toBe(true);
+    // 产出推送（v38 格式：HTML + Notion 链接 + slug 点按复制）
+    let docs: SentMessage[] = [];
+    for (let i = 0; i < 80; i++) {
+      docs = (await sentMessages(slug)).filter((m) => m.text.includes("请 CEO 过目") && m.text.includes("（工作指令）"));
+      if (docs.length) break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    expect(docs.length).toBe(1);
+    expect(docs[0].parse_mode).toBe("HTML");
+    expect(docs[0].text).toContain(`（<code>${slug}</code>）`);
+    expect(docs[0].text).toContain('完整文档（Notion）：<a href="https://www.notion.so/');
+    // 门禁不受影响：D1 仍待批，回复不拿「对话不能代替门禁」怼工作指令
+    expect(s.pending).toContain("D1");
+    expect(acked.at(-1)!.text).not.toContain("对话不能代替门禁");
+  });
+
   it("CEO 配好令牌后可注册 webhook；setup 需要 CEO 令牌", async () => {
     expect((await call("/telegram/setup", { body: {}, token: null })).status).toBe(401);
     const r = await call("/telegram/setup", { body: {} });
